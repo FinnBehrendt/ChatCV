@@ -40,6 +40,7 @@ data/vector_db/
 /mlflow.db-*
 /mlartifacts/
 /mlruns/
+/artifacts/evaluation/
 
 # Analytics and logs
 data/analytics.log

@@ -1,0 +1,19 @@
+name: demo-gpt-oss
+candidate:
+  name: John Doe
+data:
+  cv_path: data/CV_Demo.pdf
+llm:
+  provider: ollama
+  model: gpt-oss:20b
+  temperature: 0.1
+embedding:
+  provider: ollama
+  model: all-minilm:22m
+  chunk_size: 1000
+  chunk_overlap: 200
+vectorstore:
+  retrieval_k: 8
+ollama:
+  endpoint: http://127.0.0.1:11434
+  timeout: 120

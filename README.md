@@ -105,6 +105,15 @@ Starlette stays below 1.0 while the app uses the older `TemplateResponse`
 calling convention. These compatibility bounds avoid an API migration as part
 of environment setup.
 
+## Evaluation
+
+ChatCV includes a local MLflow workflow for benchmarking RAG configurations on
+a synthetic CV. It records answers and retrieved passages per run, supports
+human review, and can score new runs with a judge selected against those reviews.
+
+Start with the [local evaluation guide](docs/evaluation.md) for the commands
+and MLflow views.
+
 ## Continuous Integration
 
 Pull requests targeting `main` and pushes to `main` or `develop` run Ruff,

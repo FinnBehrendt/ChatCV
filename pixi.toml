@@ -62,11 +62,11 @@ test-full = { cmd = "python -m pytest tests/ -v", env = { LANGSMITH_TRACING = "f
 browser-install = "python -m playwright install --only-shell chromium"
 browser-install-ci = "python -m playwright install --with-deps --only-shell chromium"
 test-cov = { cmd = "python -m pytest tests/ -v --cov=app --cov-report=term-missing --cov-report=xml", env = { LANGSMITH_TRACING = "false", ENVIRONMENT = "development" } }
-lint = "ruff check app/ tests/ main.py"
-format-check = "black --check app/ tests/ main.py"
-format = "black app/ tests/ main.py"
-typecheck = "mypy app/ --ignore-missing-imports"
-security = "bandit -r app/"
+lint = "ruff check app/ evaluation/ tests/ main.py"
+format-check = "black --check app/ evaluation/ tests/ main.py"
+format = "black app/ evaluation/ tests/ main.py"
+typecheck = "mypy app/ evaluation/ --ignore-missing-imports"
+security = "bandit -r app/ evaluation/"
 check = { depends-on = ["test", "lint", "format-check", "typecheck", "security"] }
 check-full = { depends-on = ["test-full", "lint", "format-check", "typecheck", "security"] }
 

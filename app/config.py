@@ -1,10 +1,10 @@
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -40,8 +40,14 @@ class EmbeddingConfig(BaseModel):
     model: str = "text-embedding-3-small"
     base_url: str | None = None
     timeout: int = Field(default=60, gt=0)
-    chunk_size: int = 1000
-    chunk_overlap: int = 200
+    chunk_size: int = Field(default=1000, gt=0)
+    chunk_overlap: int = Field(default=200, ge=0)
+
+    @model_validator(mode="after")
+    def valid_overlap(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
 
 class VectorStoreConfig(BaseModel):
@@ -50,7 +56,7 @@ class VectorStoreConfig(BaseModel):
     provider: str = "chroma"
     persist_directory: str = "data/vector_db"
     collection_name: str = "chatcv"
-    retrieval_k: int = 8
+    retrieval_k: int = Field(default=8, gt=0)
 
 
 class RateLimitConfig(BaseModel):
@@ -216,7 +222,17 @@ def load_config() -> AppConfig:
 
     # Flat model variables documented in .env.example must override nested YAML.
     # Reading .env does not export credentials into the process environment.
-    model_environment = {**dotenv_values(".env"), **os.environ}
+    dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {
+        "1",
+        "true",
+        "t",
+        "yes",
+        "y",
+    }
+    model_environment = {
+        **({} if dotenv_disabled else dotenv_values(".env")),
+        **os.environ,
+    }
     model_fields = {
         "LLM_PROVIDER": ("llm", "provider"),
         "LLM_MODEL": ("llm", "model"),
@@ -236,7 +252,11 @@ def load_config() -> AppConfig:
             merged_data.setdefault(section, {})[field] = value.strip()
 
     # Pydantic validates the resulting settings, including numeric values.
-    return AppConfig(**merged_data)
+    return (
+        AppConfig(_env_file=None, **merged_data)
+        if dotenv_disabled
+        else AppConfig(**merged_data)
+    )
 
 
 config = load_config()

@@ -126,7 +126,7 @@ class ChatRAGPipeline:
             # Initialize vector database and retriever
             vector_database = self.vectorstore_manager.get_vectorstore()
             base_retriever = vector_database.as_retriever()
-            base_retriever.search_kwargs["k"] = 8
+            base_retriever.search_kwargs["k"] = self.config.vectorstore.retrieval_k
 
             # Initialize language model
             language_model = self.model_provider.get_language_model()

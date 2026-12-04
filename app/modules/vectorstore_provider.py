@@ -72,7 +72,8 @@ class VectorStoreManager:
 
         # Configure document chunking strategy from config
         text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000, chunk_overlap=200
+            chunk_size=self.config.embedding.chunk_size,
+            chunk_overlap=self.config.embedding.chunk_overlap,
         )
         document_chunks = text_splitter.split_documents(all_documents)
         self.logger.info(
