@@ -14,6 +14,7 @@ def test_qa_initialization_builds_a_valid_retriever_prompt(mocker):
     pipeline.config = SimpleNamespace(
         candidate=SimpleNamespace(name="Example Candidate"),
         chat_system_prompt="Answer questions about {candidate_name}.",
+        vectorstore=SimpleNamespace(retrieval_k=8),
     )
     pipeline.vectorstore_manager = mocker.Mock()
     vectorstore = pipeline.vectorstore_manager.get_vectorstore.return_value

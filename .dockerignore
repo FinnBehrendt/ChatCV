@@ -22,3 +22,8 @@ logs
 data/vector_db
 data/analytics.log
 .DS_Store
+mlflow.db
+mlflow.db-*
+mlartifacts
+mlruns
+artifacts/evaluation

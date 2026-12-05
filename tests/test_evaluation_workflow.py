@@ -1,0 +1,310 @@
+"""Exercise the native evaluation workflow without a model server."""
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import mlflow
+import pytest
+from mlflow.genai.datasets import get_dataset
+
+
+@pytest.fixture
+def tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MLFLOW_DISABLE_TELEMETRY", "true")
+    monkeypatch.setenv("MLFLOW_DISABLE_AGENT_HINT", "1")
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    monkeypatch.setenv("MLFLOW_MODEL_CATALOG_URI", "")
+    monkeypatch.setenv("MLFLOW_ENABLE_ASYNC_TRACE_LOGGING", "false")
+    monkeypatch.setenv("MLFLOW_GENAI_EVAL_MAX_WORKERS", "1")
+    monkeypatch.setenv("MLFLOW_SCORER_MAX_WORKERS", "1")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'tracking.db'}")
+    monkeypatch.setenv("MLFLOW_EXPERIMENT_ID", "0")
+    mlflow.tracing.reset()
+    experiment = mlflow.set_experiment("ChatCV - Evaluation")
+    try:
+        yield experiment.experiment_id
+    finally:
+        mlflow.set_experiment(experiment_id="0")
+        mlflow.tracing.reset()
+
+
+def test_register_reference_is_repeatable_and_keeps_expectations_out_of_inputs(
+    tracking: str,
+) -> None:
+    from evaluation.datasets import register_reference_dataset
+
+    dataset_id = register_reference_dataset("demo-v1", tracking)
+    assert register_reference_dataset("demo-v1", tracking) == dataset_id
+    dataset = get_dataset(dataset_id=dataset_id)
+    records = dataset.to_df().to_dict("records")
+    assert len(records) == 20
+    first = next(
+        r for r in records if r["inputs"]["case_id"] == "cv-deployment-time-01"
+    )
+    assert set(first["inputs"]) == {"case_id", "question"}
+    assert not first["outputs"]
+    assert first["expectations"]["expected_facts"] == {
+        "F1": "The candidate reduced deployment time by 75 percent through CI/CD pipelines."
+    }
+    assert first["expectations"]["answerability"] == "full"
+    assert dataset.tags["chatcv.dataset_role"] == "reference"
+    first["expectations"]["answerability"] = "partial"
+    dataset.merge_records([first])
+    with pytest.raises(ValueError, match="release differs"):
+        register_reference_dataset("demo-v1", tracking)
+    assert (
+        next(
+            r
+            for r in get_dataset(dataset_id=dataset_id).to_df().to_dict("records")
+            if r["inputs"]["case_id"] == "cv-deployment-time-01"
+        )["expectations"]["answerability"]
+        == "partial"
+    )
+
+
+def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
+    tracking: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mlflow.genai.review_queues import (
+        add_items_to_review_queue,
+        list_review_queue_items,
+        remove_items_from_review_queue,
+    )
+
+    from app.modules import model_provider
+    from evaluation.benchmark import (
+        benchmark_reference,
+        export_benchmark_review,
+    )
+    from evaluation.config import load_profile
+    from evaluation.datasets import CASES, register_reference_dataset
+
+    case = json.loads(CASES.read_text())[0]
+    case["expected_facts"] = ["REFERENCE_ONLY_FACT_NOT_IN_CV"]
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps([case]))
+    dataset_id = register_reference_dataset("one-case", tracking, cases_path=cases)
+    dataset = get_dataset(dataset_id=dataset_id)
+    saved = dataset.to_df().to_dict("records")[0]
+    saved["outputs"] = "CACHED ANSWER THAT MUST NOT REPLACE NEW GENERATION"
+    dataset.merge_records([saved])
+    _, settings = load_profile()
+    settings.llm.provider = "openai_compatible"
+    settings.llm.base_url = "http://models.invalid/v1"
+    settings.embedding.provider = "openai_compatible"
+    settings.embedding.base_url = "http://models.invalid/v1"
+    settings.embedding.chunk_size = 600
+    settings.embedding.chunk_overlap = 50
+    settings.vectorstore.retrieval_k = 1
+    questions = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if request.url.path == "/v1/embeddings":
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "data": [
+                        {"index": i, "embedding": [1.0, 0.0], "object": "embedding"}
+                        for i, _ in enumerate(payload["input"])
+                    ],
+                },
+            )
+        assert request.url.path == "/v1/chat/completions"
+        assert "REFERENCE_ONLY_FACT_NOT_IN_CV" not in str(payload["messages"])
+        questions.append(payload["messages"][-1]["content"])
+        return httpx.Response(
+            200,
+            json={
+                "id": "answer",
+                "object": "chat.completion",
+                "model": payload["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "Deployment time fell by 75%.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    chat_model = model_provider.ChatOpenAI
+    embeddings = model_provider.OpenAIEmbeddings
+    monkeypatch.setenv("MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION", "true")
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(
+            model_provider,
+            "ChatOpenAI",
+            lambda **kw: chat_model(http_client=client, **kw),
+        )
+        monkeypatch.setattr(
+            model_provider,
+            "OpenAIEmbeddings",
+            lambda **kw: embeddings(http_client=client, **kw),
+        )
+        first = benchmark_reference(dataset_id, settings, tracking, "profile-a")
+        second = benchmark_reference(dataset_id, settings, tracking, "profile-b")
+    assert questions == [case["question"], case["question"]]
+    store = mlflow.MlflowClient()
+    manifests = [
+        json.loads(Path(store.download_artifacts(r, "benchmark.json")).read_text())
+        for r in [first, second]
+    ]
+    assert manifests[0]["queue_id"] != manifests[1]["queue_id"]
+    for manifest in manifests:
+        items = list_review_queue_items(manifest["queue_id"])
+        assert len(items) == 1 and str(items[0].status).lower() == "pending"
+        trace = store.get_trace(items[0].item_id, display=False)
+        root = trace.data.spans[0]
+        assert root.outputs["answer"] == "Deployment time fell by 75%."
+        assert len(root.outputs["evidence"]) == 1
+        assert len(root.outputs["evidence"][0]) <= 610
+        assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == 1
+        assert root.outputs["answer"] in (trace.info.response_preview or "")
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+    from mlflow.genai.review_queues import set_review_queue_item_status
+
+    first_item = list_review_queue_items(manifests[0]["queue_id"])[0]
+    for name, value in {
+        "retrieval_f1": "missing",
+        "answer_f1": "missing",
+        "unsupported_claims_detected": "none",
+        "information_gaps": "n/a",
+    }.items():
+        mlflow.log_feedback(
+            trace_id=first_item.item_id,
+            name=name,
+            value=value,
+            source=AssessmentSource(
+                source_type=AssessmentSourceType.HUMAN, source_id="test-reviewer"
+            ),
+        )
+    set_review_queue_item_status(
+        manifests[0]["queue_id"],
+        item_id=first_item.item_id,
+        status="complete",
+        completed_by="default",
+    )
+    assert export_benchmark_review(first, tmp_path / "review-first.json")
+    assert not export_benchmark_review(second, tmp_path / "review-second.json")
+    second_queue = manifests[1]["queue_id"]
+    remove_items_from_review_queue(second_queue, item_ids=manifests[1]["trace_ids"])
+    add_items_to_review_queue(second_queue, item_ids=manifests[0]["trace_ids"])
+    with pytest.raises(ValueError, match="traces differ from the benchmark manifest"):
+        export_benchmark_review(second, tmp_path / "wrong-trace.json")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"chunk_size": 0},
+        {"chunk_size": 200, "chunk_overlap": 200},
+        {"chunk_overlap": -1},
+    ],
+)
+def test_invalid_chunk_settings_are_rejected(changes: dict[str, Any]) -> None:
+    from app.config import EmbeddingConfig
+
+    with pytest.raises(ValueError):
+        EmbeddingConfig(**changes)
+
+
+def test_controlled_cases_keep_the_source_and_declared_splits(
+    tracking: str, tmp_path: Path
+) -> None:
+    import hashlib
+
+    from mlflow.entities import AssessmentSource, AssessmentSourceType
+    from mlflow.genai.review_queues import (
+        list_review_queue_items,
+        set_review_queue_item_status,
+    )
+
+    from evaluation.benchmark import export_benchmark_review
+    from evaluation.datasets import CASES, RESUME, prepare_judge_review
+
+    cases = json.loads(CASES.read_text())
+    for case in cases:
+        case.update(
+            {
+                "answer": f"Original {case['case_id']}",
+                "evidence": ["Page 1: academic facts", "Page 2: technical skills"],
+                "trace_id": f"original-{case['case_id']}",
+                "configuration": {
+                    "resume_sha256": hashlib.sha256(RESUME.read_bytes()).hexdigest()
+                },
+                "review_status": "complete",
+                "validation_errors": [],
+            }
+        )
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({"review_complete": True, "cases": cases}))
+    before = source.read_bytes()
+    run_id = prepare_judge_review(source, tracking)
+    assert source.read_bytes() == before
+    client = mlflow.MlflowClient()
+    manifest = json.loads(
+        Path(client.download_artifacts(run_id, "benchmark.json")).read_text()
+    )
+    assert (
+        len(manifest["splits"]["calibration"])
+        == len(manifest["splits"]["validation"])
+        == 6
+    )
+    items = list_review_queue_items(manifest["queue_id"])
+    assert len(items) == 12
+    controls = []
+    for item in items:
+        trace = client.get_trace(item.item_id, display=False)
+        root = trace.data.spans[0]
+        assert not trace.search_assessments(type="feedback")
+        if trace.info.tags["chatcv.result_kind"] == "unchanged_control":
+            controls.append(root.inputs["case_id"])
+            assert (
+                root.outputs["answer"] == f"Original {root.inputs['origin']['case_id']}"
+            )
+        if root.inputs["case_id"] == "judge-review-09":
+            assert root.outputs["evidence"] == ["Page 1: academic facts"]
+        if root.inputs["split"] != "calibration":
+            continue
+        values = {
+            "unsupported_claims_detected": "none",
+            "information_gaps": (
+                "n/a" if root.inputs["answerability"] == "full" else "appropriate"
+            ),
+        }
+        for number in range(1, len(root.inputs["expected_facts"]) + 1):
+            values.update(
+                {f"retrieval_f{number}": "found", f"answer_f{number}": "correct"}
+            )
+        for name, value in values.items():
+            mlflow.log_feedback(
+                trace_id=item.item_id,
+                name=name,
+                value=value,
+                source=AssessmentSource(
+                    source_type=AssessmentSourceType.HUMAN, source_id="test-reviewer"
+                ),
+            )
+        set_review_queue_item_status(
+            manifest["queue_id"],
+            item_id=item.item_id,
+            status="complete",
+            completed_by="default",
+        )
+    assert set(controls) == {"judge-review-07", "judge-review-08"}
+    calibration = tmp_path / "calibration.json"
+    assert export_benchmark_review(run_id, calibration, split="calibration")
+    assert len(json.loads(calibration.read_text())["cases"]) == 6
+    assert not export_benchmark_review(
+        run_id, tmp_path / "validation.json", split="validation"
+    )

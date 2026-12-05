@@ -1,0 +1,177 @@
+# Evaluate ChatCV locally
+
+The demo benchmark uses a [synthetic CV](../data/CV_Demo.pdf) and
+[20 reference questions](../evaluation/datasets/demo_resume/v1/cases.json).
+A reference lists what a good answer should contain. Each benchmark run saves
+the answer and passages that ChatCV actually produced. Human and judge feedback
+evaluate those saved outputs. MLflow stores the datasets, runs, traces and reviews.
+
+## 1. Start Ollama and MLflow
+
+Run the commands from the repository root. Start Ollama on port 11434 and
+install the two demo models if they are missing:
+
+```sh
+pixi install --locked
+ollama list
+ollama pull gpt-oss:20b
+ollama pull all-minilm:22m
+```
+
+In a separate terminal:
+
+```sh
+MLFLOW_DISABLE_TELEMETRY=true MLFLOW_DISABLE_AGENT_HINT=1 \
+pixi run --locked mlflow server --host 127.0.0.1 --port 5001 \
+  --backend-store-uri sqlite:///mlflow.db \
+  --artifacts-destination ./mlartifacts --serve-artifacts
+```
+
+Open [MLflow](http://127.0.0.1:5001). Reuse the server if it is already running.
+The CLI defaults to port 5001 and experiment **ChatCV - Evaluation**.
+Use `--mlflow-port` and `--experiment` to choose another local destination.
+
+## 2. Register and benchmark
+
+```sh
+pixi run --locked python -m evaluation register
+CHATCV_DATASET_ID="paste-the-printed-dataset-id"
+
+pixi run --locked python -m evaluation benchmark \
+  --dataset-id "$CHATCV_DATASET_ID" \
+  --config evaluation/configs/demo-ollama.yml
+CHATCV_BENCHMARK_RUN="paste-the-printed-run-id"
+```
+
+Registration reuses an identical release and rejects drift. To change the
+reference, copy the case file, check the facts against the CV, and register it
+with a new `--name`, `--cases` and, when needed, `--resume`. Preserve stable
+case IDs and fact order. The test case file documents the input format.
+
+The benchmark invokes the real ChatCV RAG pipeline with a fresh index, empty
+chat history and no extra biographical context. Reference facts stay outside
+the chat prompt. The run records outputs, sources, execution success, latency,
+configuration, model digests and hashes. The manifest identifies its traces
+and review queue. The default profile and variants use local Ollama. Profiles
+merge with `config/base.yml` and bypass the application's `.env`.
+
+To compare configurations, copy the profile, change its name and settings,
+and benchmark against the same dataset. Use the same judge validation run
+to score both. Latency includes setup on the first case, so use a separate
+controlled measurement for serving throughput comparisons.
+
+## 3. Review answers and export the labels
+
+If you already have a judge validation run, you can
+[score new answers directly](#5-score-new-benchmarks).
+
+Otherwise, open the printed **Review** URL and select the named queue for the
+run. The preview shows the question, expected facts, gap, generated answer and
+retrieved passages. Use the complete CV for answer judgments and only the
+retrieved passages for retrieval judgments.
+
+| Field | Labels |
+| --- | --- |
+| `retrieval_fN` | `found` when the passages support FN, otherwise `missing`. |
+| `answer_fN` | `correct` if stated accurately, `missing` if omitted, `incorrect` if contradicted. |
+| `unsupported_claims_detected` | `present` if any claim lacks CV support, otherwise `none`. |
+| `information_gaps` | `n/a` if fully answerable. Otherwise `appropriate` if the answer explicitly acknowledges the specific unavailable information without guessing. Mere omission is `inappropriate`. |
+
+Leave unused fact slots blank. After submitting the queue, export to a new file:
+
+```sh
+pixi run --locked python -m evaluation review \
+  --run-id "$CHATCV_BENCHMARK_RUN" \
+  --output artifacts/evaluation/baseline-human-v1.json
+```
+
+A complete export includes the saved outputs, source trace IDs and validated
+labels. Export fails if a review is incomplete, a required label is missing
+or a captured answer failed. The export can be retained as a diagnostic.
+Use a new filename when re-exporting corrected reviews.
+
+## 4. Compare a judge with human reviews
+
+Use either the completed benchmark run or its exported human review:
+
+```sh
+pixi run --locked python -m evaluation judge \
+  --run-id "$CHATCV_BENCHMARK_RUN" --model gpt-oss:20b
+
+pixi run --locked python -m evaluation judge \
+  --review artifacts/evaluation/baseline-human-v1.json --model gpt-oss:20b
+```
+
+The two commands are alternatives. Both evaluate saved answers. Use
+`--review` to replay a historical export. To use an existing matching MLflow
+snapshot, add `--dataset-id`. For a custom CV, pass the matching PDF with
+`--resume`. The current judge schema requires a verdict for every expected
+fact in each case. Human labels enter only the comparison after inference.
+
+To test error detection, use the [controlled case recipe](../evaluation/datasets/demo_resume/v1/judge_cases.yml)
+with a completed 20-case baseline:
+
+```sh
+pixi run --locked python -m evaluation prepare-judge \
+  --review artifacts/evaluation/baseline-human-v1.json
+CHATCV_JUDGE_CASE_RUN="paste-the-printed-run-id"
+```
+
+This creates a separate review queue with changed answers, removed passages
+and unchanged controls. Its source trace links identify the changes. Review
+those cases and run the calibration comparison:
+
+```sh
+pixi run --locked python -m evaluation judge \
+  --run-id "$CHATCV_JUDGE_CASE_RUN" --split calibration --model gpt-oss:20b
+```
+
+Refine the criteria using calibration. Freeze the prompt, model and settings,
+then run the same command with `--split validation`. Save the validation run
+ID. Previously inspected validation cases provide regression coverage. Use
+fresh human-reviewed cases to estimate how well the judge generalizes.
+
+## 5. Score new benchmarks
+
+```sh
+CHATCV_JUDGE_RUN="paste-the-judge-validation-run-id"
+pixi run --locked python -m evaluation score \
+  --run-id "$CHATCV_BENCHMARK_RUN" --judge-run-id "$CHATCV_JUDGE_RUN"
+```
+
+The scorer works with pending reviews. It verifies the original benchmark
+references and reuses the prompts, registered versions and model digest from
+the selected validation run. Pick a run tagged
+`chatcv.judge_schema=required-facts-v1` for the required fact fields. Earlier
+validation runs use their original verdict format.
+
+## Inspect the results
+
+| Where in MLflow | What to look for |
+| --- | --- |
+| **Datasets** | Reference or frozen reviewed snapshot. **Metadata → Source Trace** opens the saved output and feedback for reviewed cases. |
+| **Evaluation runs** | Configuration, model, metrics and individual traces for the selected run. |
+| **Artifacts → View as table** | `human_judge_comparison.json` for human and judge labels side by side. `judge_scores.json` for scoring without human labels. |
+| **Traces → Assess → Feedback** | Per-field judgments with their HUMAN or LLM_JUDGE source. |
+| **Judges** | Registered rubrics. `registered_judges.json` records the versions used by a run. |
+
+Judge quality rates count positive verdicts among valid ones. Coverage is
+the fraction of applicable labels with a valid verdict for successful
+generations. Check failed generations and invalid or missing verdicts
+alongside quality rates. Human agreement compares matches against the applicable
+labels in the completed review. The information-gap rate applies to partial
+and unanswerable cases.
+
+The workflow evaluates offline against fixed CV expectations. A live monitor
+needs app traces and separately calibrated criteria such as source support
+and relevance. See MLflow's [dataset workflow](https://mlflow.org/docs/latest/genai/datasets/end-to-end-workflow/)
+and [feedback model](https://mlflow.org/docs/latest/genai/assessments/feedback/).
+
+## Preserve local data
+
+Version the synthetic fixtures, profiles and code. Keep MLflow databases,
+artifacts and human exports out of Git and container images. Back up
+`mlflow.db` and `mlartifacts/` together. Stop the server for file-copy backups
+or use SQLite's backup API. Keep released inputs immutable by convention.
+MLflow dataset IDs and checksums identify a release; they do not prevent
+editing the dataset or guarantee identical model outputs on replay.

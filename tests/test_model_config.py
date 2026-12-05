@@ -58,6 +58,21 @@ def test_dotenv_model_settings_override_yaml(config_directory: Path) -> None:
     assert settings.embedding.chunk_size == 700
 
 
+def test_dotenv_disabled_isolates_benchmark_settings(
+    config_directory: Path, monkeypatch: MonkeyPatch
+) -> None:
+    (config_directory / ".env").write_text(
+        "LLM_TIMEOUT=invalid\nLLM_API_KEY=example-ignored-key\n"
+    )
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "true")
+    monkeypatch.setenv("LLM_MODEL", "process-chat")
+
+    settings = load_config()
+    assert settings.llm.timeout == 50
+    assert settings.llm.model == "process-chat"
+    assert settings.llm_api_key is None
+
+
 def test_example_environment_selects_the_shared_api_for_both_roles(
     config_directory: Path, monkeypatch: MonkeyPatch
 ) -> None:

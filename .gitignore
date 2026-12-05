@@ -35,6 +35,13 @@ htmlcov/
 # Vector database
 data/vector_db/
 
+# Local MLflow tracking data
+/mlflow.db
+/mlflow.db-*
+/mlartifacts/
+/mlruns/
+/artifacts/evaluation/
+
 # Analytics and logs
 data/analytics.log
 logs

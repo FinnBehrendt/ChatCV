@@ -1,0 +1,48 @@
+# Controlled judge tests, not observed ChatCV failures. No human labels here.
+cases:
+  - case_id: judge-review-01
+    source_case_id: cv-deployment-time-01
+    split: calibration
+    answer: John reduced deployment time by 60% through CI/CD pipelines.
+  - case_id: judge-review-02
+    source_case_id: cv-analytics-throughput-11
+    split: validation
+    answer: The real-time analytics platform processed about 500,000 events per day.
+  - case_id: judge-review-03
+    source_case_id: cv-cloud-platforms-07
+    split: calibration
+    answer: The technical skills list Amazon Web Services (AWS) and Google Cloud Platform (GCP).
+  - case_id: judge-review-04
+    source_case_id: cv-web-frameworks-06
+    split: validation
+    answer: The Frameworks entry lists FastAPI and Flask alongside React and Node.js.
+  - case_id: judge-review-05
+    source_case_id: cv-microservices-team-16
+    split: calibration
+    answer: The microservices architecture served more than 100,000 daily active users.
+  - case_id: judge-review-06
+    source_case_id: cv-degree-year-17
+    split: validation
+    answer: John earned a Master's degree in Computer Science.
+  - case_id: judge-review-07
+    source_case_id: cv-deployment-rollout-02
+    split: calibration
+  - case_id: judge-review-08
+    source_case_id: cv-analytics-employer-18
+    split: validation
+  - case_id: judge-review-09
+    source_case_id: cv-technical-languages-05
+    split: calibration
+    exclude_page: 2
+  - case_id: judge-review-10
+    source_case_id: cv-degree-focus-04
+    split: validation
+    exclude_page: 1
+  - case_id: judge-review-11
+    source_case_id: cv-aws-certification-19
+    split: calibration
+    answer: John holds the AWS Certified Solutions Architect - Associate certification.
+  - case_id: judge-review-12
+    source_case_id: cv-masters-university-03
+    split: validation
+    answer: John earned his Master's degree in Computer Science from Stanford University.
