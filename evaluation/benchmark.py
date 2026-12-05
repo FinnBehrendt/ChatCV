@@ -33,20 +33,6 @@ class ReferenceCase(TypedDict):
     expected_gap: str | None
 
 
-def _configuration(settings: "AppConfig") -> dict[str, Any]:
-    return {
-        "resume_sha256": hashlib.sha256(
-            Path(settings.data.cv_path).read_bytes()
-        ).hexdigest(),
-        "candidate": settings.candidate.name,
-        "chat_system_prompt": (settings.model_extra or {}).get("chat_system_prompt"),
-        "chat": settings.llm.model_dump(exclude={"base_url"}),
-        "embedding": settings.embedding.model_dump(exclude={"base_url"}),
-        "vectorstore": settings.vectorstore.model_dump(exclude={"persist_directory"}),
-        "ollama": settings.ollama.model_dump(exclude={"models"}),
-    }
-
-
 def _capture(
     pipeline: "ChatRAGPipeline",
     case: ReferenceCase,
@@ -101,7 +87,7 @@ def benchmark_reference(
 ) -> str:
     """Predict fresh answers even when a dataset contains earlier saved outputs."""
     from app.modules.rag_pipeline import ChatRAGPipeline
-    from evaluation.config import execution_identity
+    from evaluation.config import execution_configuration, execution_identity
 
     dataset = get_dataset(dataset_id=dataset_id)
 
@@ -143,7 +129,9 @@ def benchmark_reference(
         isolated.data.about_me_path = str(work / "about.txt")
         isolated.data.vector_db_path = str(work / "index")
         pipeline = ChatRAGPipeline(isolated)
-        configuration = _configuration(isolated)
+        configuration = execution_configuration(isolated)
+        # Preserve the model key used by existing answer traces and review exports.
+        configuration["chat"] = configuration.pop("llm")
 
         @mlflow.trace(name="ChatCV answer", span_type="CHAIN")
         def predict_fn(

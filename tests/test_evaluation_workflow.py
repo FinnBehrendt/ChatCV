@@ -169,6 +169,13 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         assert len(root.outputs["evidence"]) == 1
         assert len(root.outputs["evidence"][0]) <= 610
         assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == 1
+        run_configuration = {
+            key: value
+            for key, value in manifest["configuration"].items()
+            if key not in {"source_sha256", "lockfile_sha256", "model_digests"}
+        }
+        run_configuration["chat"] = run_configuration.pop("llm")
+        assert root.inputs["configuration"] == run_configuration
         assert root.outputs["answer"] in (trace.info.response_preview or "")
     from mlflow.entities import AssessmentSource, AssessmentSourceType
     from mlflow.genai.review_queues import set_review_queue_item_status
