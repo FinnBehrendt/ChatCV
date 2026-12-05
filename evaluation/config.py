@@ -42,6 +42,21 @@ def load_profile(path: Path = DEFAULT_PROFILE) -> tuple[str, AppConfig]:
     return str(document["name"]), settings
 
 
+def execution_configuration(settings: AppConfig) -> dict[str, Any]:
+    """Share the configuration recorded for a run and its answer traces."""
+    return {
+        "resume_sha256": hashlib.sha256(
+            Path(settings.data.cv_path).read_bytes()
+        ).hexdigest(),
+        "candidate": settings.candidate.name,
+        "ollama": settings.ollama.model_dump(exclude={"models"}),
+        "llm": settings.llm.model_dump(exclude={"base_url"}),
+        "embedding": settings.embedding.model_dump(exclude={"base_url"}),
+        "vectorstore": settings.vectorstore.model_dump(exclude={"persist_directory"}),
+        "chat_system_prompt": (settings.model_extra or {}).get("chat_system_prompt"),
+    }
+
+
 def execution_identity(settings: AppConfig) -> dict[str, Any]:
     paths = sorted((ROOT / "app").rglob("*.py")) + sorted(
         (ROOT / "evaluation").glob("*.py")
@@ -51,17 +66,9 @@ def execution_identity(settings: AppConfig) -> dict[str, Any]:
         digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())
     return {
+        **execution_configuration(settings),
         "source_sha256": digest.hexdigest(),
-        "candidate": settings.candidate.name,
-        "ollama": settings.ollama.model_dump(exclude={"models"}),
         "lockfile_sha256": hashlib.sha256(
             (ROOT / "pixi.lock").read_bytes()
         ).hexdigest(),
-        "resume_sha256": hashlib.sha256(
-            Path(settings.data.cv_path).read_bytes()
-        ).hexdigest(),
-        "llm": settings.llm.model_dump(exclude={"base_url"}),
-        "embedding": settings.embedding.model_dump(exclude={"base_url"}),
-        "vectorstore": settings.vectorstore.model_dump(exclude={"persist_directory"}),
-        "chat_system_prompt": (settings.model_extra or {}).get("chat_system_prompt"),
     }
