@@ -34,6 +34,29 @@ def test_retrieval_sweep_preview(tmp_path: Path) -> None:
             assert result.stdout.count(f"{size} chars, k={k}, overlap=200") == 1
 
 
+@pytest.mark.parametrize(
+    "override", ["+llm.top_p=0.1", "+retrival_k=2", "preview=maybe"]
+)
+def test_sweep_rejects_invalid_overrides(tmp_path: Path, override: str) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "evaluation.sweep",
+            "--multirun",
+            f"hydra.sweep.dir={tmp_path}",
+            override,
+            *([] if override.startswith("preview=") else ["preview=true"]),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "ValidationError" in result.stderr
+    assert override.split("=")[0].lstrip("+") in result.stderr
+
+
 @pytest.fixture
 def tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.chdir(tmp_path)
@@ -53,6 +76,42 @@ def tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     finally:
         mlflow.set_experiment(experiment_id="0")
         mlflow.tracing.reset()
+
+
+def test_invalid_judge_stops_sweep_before_generation(
+    tracking: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from hydra.core.hydra_config import HydraConfig
+    from omegaconf import OmegaConf
+
+    from evaluation import benchmark, sweep
+    from evaluation.config import DEFAULT_PROFILE
+
+    with mlflow.start_run(experiment_id=tracking) as run:
+        wrong_run = run.info.run_id
+    cfg = OmegaConf.merge(
+        OmegaConf.load(DEFAULT_PROFILE),
+        {
+            "dataset_id": "unused",
+            "judge_run_id": wrong_run,
+            "preview": False,
+            "review_cases": [],
+        },
+    )
+    monkeypatch.setattr(
+        HydraConfig,
+        "get",
+        lambda: OmegaConf.create({"runtime": {"output_dir": str(tmp_path)}}),
+    )
+    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda uri: None)
+    monkeypatch.setattr(sweep, "installed_models", lambda endpoint: {})
+    generate = Mock(side_effect=AssertionError("Benchmark started before validation"))
+    monkeypatch.setattr(benchmark, "benchmark_reference", generate)
+    with pytest.raises(ValueError, match="judge validation run"):
+        sweep.main(cfg)
+    generate.assert_not_called()
 
 
 def test_register_reference_is_repeatable_and_keeps_expectations_out_of_inputs(

@@ -67,7 +67,12 @@ sent to the model without the review labels. Older traces remain readable.
 ### Compare configurations
 
 `pixi run eval-sweep` runs the Cartesian product of the supplied values.
-Preview the combinations locally with `preview=true`:
+Use `preview=true` to validate each job locally without contacting MLflow or
+Ollama. Unknown fields, including nested overrides such as `+llm.top_p`, fail
+validation. With scoring enabled, a live job checks the judge run, model digest
+and registered scorer versions before generating answers.
+
+Preview the combinations with the following command.
 
 ```sh
 pixi run eval-sweep embedding.chunk_size=1000,600 vectorstore.retrieval_k=8,2 preview=true

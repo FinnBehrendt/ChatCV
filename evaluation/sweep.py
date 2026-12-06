@@ -1,7 +1,6 @@
 """Run one benchmark per Hydra configuration against local Ollama and MLflow."""
 
 from pathlib import Path
-from typing import Any, cast
 from urllib.parse import urlsplit
 
 import hydra
@@ -14,33 +13,34 @@ from evaluation.runtime import configure_environment, installed_models
 
 @hydra.main(version_base="1.3", config_path="../experiments", config_name="default")
 def main(cfg: DictConfig) -> None:
-    from evaluation.config import profile_settings
+    from evaluation.config import SweepConfig, profile_settings
 
-    document = cast(dict[str, Any], OmegaConf.to_container(cfg, resolve=True))
-    dataset_id = document.pop("dataset_id")
-    judge_id = document.pop("judge_run_id")
-    review_cases = tuple(document.pop("review_cases"))
-    preview = document.pop("preview")
-    name, settings = profile_settings(document)
+    job = SweepConfig.model_validate(
+        OmegaConf.to_container(cfg, resolve=True), extra="forbid"
+    )
+    name, settings = profile_settings(job.model_dump(exclude_unset=True))
     output = Path(HydraConfig.get().runtime.output_dir)
     sweep_id = output.parent.name
     run_name = f"{name} {output.name} · {settings.embedding.chunk_size} chars, k={settings.vectorstore.retrieval_k}"
     print(f"{sweep_id} / {run_name}, overlap={settings.embedding.chunk_overlap}")
-    if preview:
+    if job.preview:
         return
 
     import mlflow
 
     from evaluation.benchmark import benchmark_reference
     from evaluation.datasets import register_reference_dataset
-    from evaluation.score_benchmark import score_benchmark
+    from evaluation.score_benchmark import load_judge, score_with_judge
 
     mlflow.set_tracking_uri("http://127.0.0.1:5001")
     experiment = mlflow.set_experiment("ChatCV - Evaluation")
     endpoint = settings.ollama.endpoint
     models = installed_models(endpoint)
+    judge = None
+    if job.judge_run_id:
+        judge = load_judge(job.judge_run_id, models, urlsplit(endpoint).port or 80)
     run_id = benchmark_reference(
-        dataset_id
+        job.dataset_id
         or register_reference_dataset(
             "ChatCV Demo Resume v1", experiment.experiment_id
         ),
@@ -49,17 +49,15 @@ def main(cfg: DictConfig) -> None:
         run_name,
         model_digests=models,
         sweep_id=sweep_id,
-        review_cases=review_cases,
+        review_cases=job.review_cases,
     )
     print(f"Benchmark run: {run_id}")
-    if judge_id:
-        score_id = score_benchmark(
+    if judge:
+        score_id = score_with_judge(
             run_id,
-            judge_id,
+            judge,
             output / "scores.json",
             experiment_id=experiment.experiment_id,
-            installed_models=models,
-            ollama_port=urlsplit(endpoint).port or 80,
         )
         print(f"Score run: {score_id}")
 

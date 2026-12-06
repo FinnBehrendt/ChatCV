@@ -6,11 +6,39 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+from pydantic import BaseModel, Field
 
-from app.config import AppConfig, deep_merge
+from app.config import (
+    AppConfig,
+    CandidateConfig,
+    DataPaths,
+    EmbeddingConfig,
+    LLMConfig,
+    OllamaConfig,
+    VectorStoreConfig,
+    deep_merge,
+)
 from evaluation.datasets import ROOT
 
 DEFAULT_PROFILE = Path(__file__).parent / "configs" / "demo-ollama.yml"
+
+
+class SweepConfig(BaseModel):
+    """Validate the Hydra job before merging explicit overrides with base.yml."""
+
+    dataset_id: str | None = Field(None, min_length=1, exclude=True)
+    judge_run_id: str | None = Field(None, min_length=1, exclude=True)
+    review_cases: tuple[str, ...] = Field((), exclude=True)
+    preview: bool = Field(False, strict=True, exclude=True)
+
+    name: str
+    llm: LLMConfig
+    embedding: EmbeddingConfig
+    vectorstore: VectorStoreConfig = Field(default_factory=VectorStoreConfig)
+    ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+    candidate: CandidateConfig = Field(default_factory=CandidateConfig)
+    data: DataPaths = Field(default_factory=DataPaths)
+    chat_system_prompt: str | None = None
 
 
 def load_profile(path: Path = DEFAULT_PROFILE) -> tuple[str, AppConfig]:
