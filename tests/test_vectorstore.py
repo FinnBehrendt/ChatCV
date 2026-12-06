@@ -62,3 +62,26 @@ def test_incomplete_collection_is_repaired(manager: VectorStoreManager):
     ids = store.get()["ids"]
     store.delete(ids=ids[:1])
     assert set(manager.get_vectorstore().get()["ids"]) == set(ids)
+
+
+def test_passage_ids_survive_reindexing_and_distinguish_repeated_text(
+    manager: VectorStoreManager, tmp_path: Path
+):
+    config = manager.config
+    config.embedding.chunk_size = 35
+    config.embedding.chunk_overlap = 0
+    first = manager.get_vectorstore().get(where={"source": "about_me"})
+    assert len(set(first["documents"])) < len(first["ids"])
+    text = Path(config.data.about_me_path).read_text()
+    for content, meta in zip(first["documents"], first["metadatas"], strict=True):
+        start = meta["start_index"]
+        assert text[start : start + len(content)] == content
+    assert len({m["start_index"] for m in first["metadatas"]}) == len(first["ids"])
+
+    config.data.vector_db_path = str(tmp_path / "fresh")
+    config.embedding.model = "different-embedding"
+    rebuilt = manager.get_vectorstore().get(where={"source": "about_me"})
+    assert set(rebuilt["ids"]) == set(first["ids"])
+    Path(config.data.about_me_path).write_text("Different content")
+    changed = manager.get_vectorstore().get(where={"source": "about_me"})
+    assert set(changed["ids"]).isdisjoint(first["ids"])

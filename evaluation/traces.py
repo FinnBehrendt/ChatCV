@@ -33,6 +33,9 @@ def reviewed_case_record(trace: Trace) -> dict[str, Any]:
         "evidence": outputs.get("evidence", []),
         "reviews": reviews,
     }
+    for key in ("passages", "context"):
+        if key in outputs:
+            record[key] = outputs[key]
     for key in ("configuration", "expected_gap", "split", "origin"):
         if key in inputs:
             record[key] = inputs[key]

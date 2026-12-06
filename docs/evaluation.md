@@ -55,6 +55,15 @@ configuration, model digests and hashes. The manifest identifies its traces
 and review queue. The default profile and variants use local Ollama. Profiles
 merge with `config/base.yml` and bypass the application's `.env`.
 
+The MLflow parameter and manifest field `index_id` identify equivalent index
+inputs even across fresh builds. In the review queue, each passage shows the
+first 12 characters of its Chroma ID. The trace and review export retain the
+full IDs in `passages`, in the same order as `evidence`. IDs hash the source,
+page, start offset and text, so changing the embedding model preserves them.
+Page numbers are one-based. The zero-based character offsets `[start, end)`
+refer to extracted page text. Use `context` to inspect the exact joined text
+sent to the model without the review labels. Older traces remain readable.
+
 ### Compare configurations
 
 `pixi run eval-sweep` runs the Cartesian product of the supplied values.

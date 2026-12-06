@@ -124,6 +124,7 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
     settings.embedding.chunk_overlap = 50
     settings.vectorstore.retrieval_k = 1
     questions = []
+    prompts = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
@@ -141,6 +142,7 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         assert request.url.path == "/v1/chat/completions"
         assert "REFERENCE_ONLY_FACT_NOT_IN_CV" not in str(payload["messages"])
         questions.append(payload["messages"][-1]["content"])
+        prompts.append(payload["messages"][0]["content"])
         return httpx.Response(
             200,
             json={
@@ -186,7 +188,7 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
     ]
     assert manifests[0]["queue_id"] != manifests[1]["queue_id"]
     assert manifests[0]["index_id"] == manifests[1]["index_id"]
-    for manifest in manifests:
+    for manifest, prompt in zip(manifests, prompts, strict=True):
         assert (
             manifest["index_id"]
             == store.get_run(manifest["run_id"]).data.params["index_id"]
@@ -202,6 +204,13 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
             root.outputs["evidence"][0].split(": ", 1)[1]
         )
         assert len(root.outputs["evidence"]) == 1
+        (passage,) = root.outputs["passages"]
+        assert passage["source"] == "cv"
+        assert passage["page"] in (1, 2)
+        assert passage["end"] - passage["start"] == len(root.outputs["context"])
+        assert root.outputs["context"] in prompt
+        assert passage["id"][:12] in trace.info.response_preview
+        assert passage["id"][:12] not in prompt
         assert len(root.outputs["evidence"][0]) <= 610
         assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == 1
         run_configuration = {
@@ -237,6 +246,9 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         completed_by="default",
     )
     assert export_benchmark_review(first, tmp_path / "review-first.json")
+    reviewed = json.loads((tmp_path / "review-first.json").read_text())["cases"][0]
+    assert reviewed["passages"][0]["id"]
+    assert reviewed["context"] == reviewed["evidence"][0].split(": ", 1)[1]
     assert not export_benchmark_review(second, tmp_path / "review-second.json")
     second_queue = manifests[1]["queue_id"]
     remove_items_from_review_queue(second_queue, item_ids=manifests[1]["trace_ids"])

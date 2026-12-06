@@ -56,10 +56,21 @@ def _capture(
         if not result["completed"]:
             raise RuntimeError(answer)
         evidence = []
+        passages = []
         for source in result["sources"]:
             page = source.metadata.get("page")
             label = f"Page {page + 1}" if isinstance(page, int) else "Resume"
             evidence.append(f"{label}: {source.page_content}")
+            start = source.metadata["start_index"]
+            passages.append(
+                {
+                    "id": source.id,
+                    "source": source.metadata["source"],
+                    "page": page + 1 if isinstance(page, int) else None,
+                    "start": start,
+                    "end": start + len(source.page_content),
+                }
+            )
     except Exception as error:
         span.set_outputs({"answer": None, "evidence": [], "error": str(error)})
         mlflow.update_current_trace(response_preview=f"**Execution failed**\n\n{error}")
@@ -67,9 +78,21 @@ def _capture(
     context = DEFAULT_DOCUMENT_SEPARATOR.join(
         source.page_content for source in result["sources"]
     )
-    output = {"answer": answer, "evidence": evidence, "context_chars": len(context)}
+    output = {
+        "answer": answer,
+        "evidence": evidence,
+        "passages": passages,
+        "context": context,
+        "context_chars": len(context),
+    }
     span.set_outputs(output)
-    sources = "\n\n".join(evidence) or "No passages retrieved."
+    sources = (
+        "\n\n".join(
+            f"`{passage['id'][:12]}` {text}"
+            for passage, text in zip(passages, evidence, strict=True)
+        )
+        or "No passages retrieved."
+    )
     mlflow.update_current_trace(
         response_preview=f"**Answer**\n\n{answer}\n\n**Retrieved sources**\n\n{sources}"
     )

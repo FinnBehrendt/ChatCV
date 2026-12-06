@@ -14,6 +14,15 @@ from app.modules.guardrails import InputValidator
 from app.modules.model_provider import ModelProvider
 
 
+def _passage_id(chunk: Document) -> str:
+    """Identify the same text at the same location across independent indexes."""
+    meta = chunk.metadata
+    location = (meta["source"], meta.get("page"), meta["start_index"])
+    return hashlib.sha256(
+        json.dumps((*location, chunk.page_content)).encode()
+    ).hexdigest()
+
+
 class VectorStoreManager:
     """Manages vector database setup and retrieval."""
 
@@ -43,10 +52,12 @@ class VectorStoreManager:
         chunks = RecursiveCharacterTextSplitter(
             chunk_size=embedding.chunk_size,
             chunk_overlap=embedding.chunk_overlap,
+            add_start_index=True,
         ).split_documents(documents)
         if not chunks:
             raise ValueError("No documents to index")
 
+        ids = [_passage_id(chunk) for chunk in chunks]
         provider = embedding.provider.strip().lower()
         identity = {
             "provider": provider,
@@ -58,10 +69,7 @@ class VectorStoreManager:
             ),
             "chunk_size": embedding.chunk_size,
             "chunk_overlap": embedding.chunk_overlap,
-            "passages": [
-                (doc.metadata["source"], doc.metadata.get("page"), doc.page_content)
-                for doc in chunks
-            ],
+            "passages": ids,
         }
         self.index_id = hashlib.sha256(
             json.dumps(identity, sort_keys=True).encode()
@@ -72,7 +80,6 @@ class VectorStoreManager:
             embedding_function=self.model_provider.get_embedding_model(),
         )
         # Upsert deterministic IDs so interrupted or concurrent builds cannot append duplicates.
-        ids = [str(i) for i in range(len(chunks))]
         if set(store.get(include=[])["ids"]) != set(ids):
             store.add_documents(chunks, ids=ids)
         return store
