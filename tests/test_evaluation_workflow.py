@@ -114,6 +114,23 @@ def test_invalid_judge_stops_sweep_before_generation(
     generate.assert_not_called()
 
 
+def test_benchmark_rejects_missing_models_and_unknown_review_cases(
+    tracking: str,
+) -> None:
+    from evaluation.benchmark import benchmark_reference
+    from evaluation.config import load_profile
+    from evaluation.datasets import register_reference_dataset
+
+    name, settings = load_profile()
+    dataset = register_reference_dataset("demo-v1", tracking)
+    with pytest.raises(ValueError, match="chat and embedding models"):
+        benchmark_reference(dataset, settings, tracking, name, model_digests={})
+    with pytest.raises(ValueError, match="Unknown review cases"):
+        benchmark_reference(
+            dataset, settings, tracking, name, review_cases=("unknown",)
+        )
+
+
 def test_register_reference_is_repeatable_and_keeps_expectations_out_of_inputs(
     tracking: str,
 ) -> None:
@@ -238,6 +255,7 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         first = benchmark_reference(
             dataset_id, settings, tracking, "profile-a", review_cases=(case["case_id"],)
         )
+        settings.vectorstore.retrieval_k = 2
         second = benchmark_reference(dataset_id, settings, tracking, "profile-b")
     assert questions == [case["question"], case["question"]]
     store = mlflow.MlflowClient()
@@ -259,19 +277,20 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         if manifest["run_id"] == first:
             assert trace.info.tags["chatcv.review_case"] == case["case_id"]
         assert root.outputs["answer"] == "Deployment time fell by 75%."
-        assert root.outputs["context_chars"] == len(
-            root.outputs["evidence"][0].split(": ", 1)[1]
-        )
-        assert len(root.outputs["evidence"]) == 1
-        (passage,) = root.outputs["passages"]
-        assert passage["source"] == "cv"
-        assert passage["page"] in (1, 2)
-        assert passage["end"] - passage["start"] == len(root.outputs["context"])
-        assert root.outputs["context"] in prompt
-        assert passage["id"][:12] in trace.info.response_preview
-        assert passage["id"][:12] not in prompt
-        assert len(root.outputs["evidence"][0]) <= 610
-        assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == 1
+        k = 1 if manifest["run_id"] == first else 2
+        assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == k
+        texts = [item.split(": ", 1)[1] for item in root.outputs["evidence"]]
+        assert len(texts) == k
+        context = "\n\n".join(texts)
+        assert root.outputs["context"] == context
+        assert root.outputs["context_chars"] == len(context)
+        assert context in prompt
+        for passage, text in zip(root.outputs["passages"], texts, strict=True):
+            assert passage["source"] == "cv"
+            assert passage["page"] in (1, 2)
+            assert passage["end"] - passage["start"] == len(text) <= 600
+            assert passage["id"][:12] in trace.info.response_preview
+            assert passage["id"][:12] not in prompt
         run_configuration = {
             key: value
             for key, value in manifest["configuration"].items()

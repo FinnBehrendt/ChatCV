@@ -6,7 +6,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from evaluation.runtime import configure_environment, installed_models
+from evaluation.runtime import (
+    DEFAULT_DATASET,
+    DEFAULT_EXPERIMENT,
+    DEFAULT_MLFLOW_PORT,
+    configure_environment,
+    installed_models,
+    tracking_uri,
+)
 
 
 def main() -> None:
@@ -15,7 +22,7 @@ def main() -> None:
     register = commands.add_parser(
         "register", help="Register a reference release in MLflow"
     )
-    register.add_argument("--name", default="ChatCV Demo Resume v1")
+    register.add_argument("--name", default=DEFAULT_DATASET)
     register.add_argument("--cases", type=Path)
     register.add_argument("--resume", type=Path)
     benchmark = commands.add_parser(
@@ -59,8 +66,8 @@ def main() -> None:
     score.add_argument("--ollama-port", type=int, default=11434)
     score.add_argument("--output", type=Path)
     for command in [register, benchmark, review, prepare, judge, score]:
-        command.add_argument("--mlflow-port", type=int, default=5001)
-        command.add_argument("--experiment", default="ChatCV - Evaluation")
+        command.add_argument("--mlflow-port", type=int, default=DEFAULT_MLFLOW_PORT)
+        command.add_argument("--experiment", default=DEFAULT_EXPERIMENT)
     args = parser.parse_args()
     if (
         not 1 <= args.mlflow_port <= 65535
@@ -76,7 +83,7 @@ def main() -> None:
     )
     from evaluation.datasets import CASES, RESUME, register_reference_dataset
 
-    uri = f"http://127.0.0.1:{args.mlflow_port}"
+    uri = tracking_uri(args.mlflow_port)
     mlflow.set_tracking_uri(uri)
     experiment = mlflow.set_experiment(args.experiment)
     client = mlflow.MlflowClient()

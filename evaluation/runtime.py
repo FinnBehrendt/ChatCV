@@ -2,6 +2,14 @@
 
 import os
 
+DEFAULT_MLFLOW_PORT = 5001
+DEFAULT_EXPERIMENT = "ChatCV - Evaluation"
+DEFAULT_DATASET = "ChatCV Demo Resume v1"
+
+
+def tracking_uri(port: int = DEFAULT_MLFLOW_PORT) -> str:
+    return f"http://127.0.0.1:{port}"
+
 
 def configure_environment() -> None:
     """Set tracing and network defaults before importing the application or MLflow."""

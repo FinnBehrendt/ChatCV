@@ -88,11 +88,7 @@ class VectorStoreManager:
             ),
             "provider": provider,
             "model": embedding.model,
-            "endpoint": (
-                self.config.ollama.endpoint
-                if provider == "ollama"
-                else embedding.base_url
-            ),
+            "endpoint": self.model_provider.embedding_endpoint,
             "chunk_size": embedding.chunk_size,
             "chunk_overlap": embedding.chunk_overlap,
         }

@@ -15,6 +15,7 @@ from mlflow.genai.scorers import scorer
 from evaluation.datasets import reference_hash
 from evaluation.reference_review import collect_case_reviews, create_uniform_review
 from evaluation.reports import write_report
+from evaluation.traces import root_span
 
 if TYPE_CHECKING:
     from mlflow.entities import LiveSpan
@@ -242,7 +243,7 @@ def benchmark_reference(
                 trace = client.get_trace(trace_id, display=False)
                 if trace.info.execution_duration is not None:
                     latencies.append(trace.info.execution_duration)
-                root = next(span for span in trace.data.spans if span.parent_id is None)
+                root = root_span(trace)
                 if isinstance(root.outputs, dict) and "context_chars" in root.outputs:
                     lengths.append(root.outputs["context_chars"])
             mlflow.log_metric("benchmark.cases", len(cases))

@@ -2,15 +2,20 @@
 
 from typing import Any
 
-from mlflow.entities import AssessmentSourceType, Feedback, Trace, TraceState
+from mlflow.entities import AssessmentSourceType, Feedback, Span, Trace, TraceState
+
+
+def root_span(trace: Trace) -> Span:
+    """Read the top-level span consistently for review, scoring and metrics."""
+    root = next((span for span in trace.data.spans if span.parent_id is None), None)
+    if root is None:
+        raise ValueError(f"Trace {trace.trace_id} has no root span")
+    return root
 
 
 def reviewed_case_record(trace: Trace) -> dict[str, Any]:
     """Read a reference question, its result, and its current human feedback."""
-    root = next((span for span in trace.data.spans if span.parent_id is None), None)
-    if root is None:
-        raise ValueError(f"Trace {trace.trace_id} has no root span")
-
+    root = root_span(trace)
     inputs = root.inputs
     outputs = root.outputs if isinstance(root.outputs, dict) else {}
     reviews = [

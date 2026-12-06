@@ -8,7 +8,13 @@ from hydra.core.config_store import ConfigStore
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
-from evaluation.runtime import configure_environment, installed_models
+from evaluation.runtime import (
+    DEFAULT_DATASET,
+    DEFAULT_EXPERIMENT,
+    configure_environment,
+    installed_models,
+    tracking_uri,
+)
 
 
 @hydra.main(version_base="1.3", config_path="../experiments", config_name="default")
@@ -32,8 +38,8 @@ def main(cfg: DictConfig) -> None:
     from evaluation.datasets import register_reference_dataset
     from evaluation.score_benchmark import load_judge, score_with_judge
 
-    mlflow.set_tracking_uri("http://127.0.0.1:5001")
-    experiment = mlflow.set_experiment("ChatCV - Evaluation")
+    mlflow.set_tracking_uri(tracking_uri())
+    experiment = mlflow.set_experiment(DEFAULT_EXPERIMENT)
     endpoint = settings.ollama.endpoint
     models = installed_models(endpoint)
     judge = None
@@ -41,9 +47,7 @@ def main(cfg: DictConfig) -> None:
         judge = load_judge(job.judge_run_id, models, urlsplit(endpoint).port or 80)
     run_id = benchmark_reference(
         job.dataset_id
-        or register_reference_dataset(
-            "ChatCV Demo Resume v1", experiment.experiment_id
-        ),
+        or register_reference_dataset(DEFAULT_DATASET, experiment.experiment_id),
         settings,
         experiment.experiment_id,
         run_name,

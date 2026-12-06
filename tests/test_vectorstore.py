@@ -6,6 +6,7 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from pytest_mock import MockerFixture
 
 from app.config import AppConfig, DataPaths, EmbeddingConfig
+from app.modules.model_provider import ModelProvider
 from app.modules.vectorstore_provider import VectorStoreManager
 
 
@@ -22,9 +23,12 @@ def manager(tmp_path: Path, mocker: MockerFixture) -> VectorStoreManager:
         ),
         embedding=EmbeddingConfig(provider="ollama", model="test"),
     )
-    provider = mocker.Mock()
-    provider.get_embedding_model.return_value = DeterministicFakeEmbedding(size=8)
-    return VectorStoreManager(settings, provider, logging.getLogger(__name__))
+    logger = logging.getLogger(__name__)
+    provider = ModelProvider(settings, logger)
+    mocker.patch.object(
+        provider, "get_embedding_model", return_value=DeterministicFakeEmbedding(size=8)
+    )
+    return VectorStoreManager(settings, provider, logger)
 
 
 def test_index_reuse_and_invalidation(
@@ -55,6 +59,26 @@ def test_index_reuse_and_invalidation(
     assert "Updated biography" in updated.get()["documents"]
     assert "Updated biography" not in original.get()["documents"]
     assert calls.call_count == 5
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "equivalent"),
+    [
+        ("openai", None, "https://ignored.invalid"),
+        ("openai_compatible", "http://model.test/v1", "http://model.test/v1/"),
+    ],
+)
+def test_index_uses_effective_embedding_endpoint(
+    manager: VectorStoreManager, provider: str, url: str | None, equivalent: str
+):
+    embedding = manager.config.embedding
+    embedding.provider = provider
+    embedding.base_url = url
+    manager.get_vectorstore()
+    original_id = manager.index_id
+    embedding.base_url = equivalent
+    manager.get_vectorstore()
+    assert manager.index_id == original_id
 
 
 def test_reopen_skips_parsing_splitting_and_embedding(

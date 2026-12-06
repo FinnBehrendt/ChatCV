@@ -23,6 +23,7 @@ from evaluation.compare_reference_judges import (
 from evaluation.datasets import reference_hash, resume_text, scoring_rows
 from evaluation.judge_schema import FACT_SCHEMA, LEGACY_SCHEMA, registry_name
 from evaluation.reports import write_report
+from evaluation.traces import root_span
 
 POSITIVE_LABELS = {
     "retrieval_by_fact": "found",
@@ -84,7 +85,7 @@ def _benchmark_cases(
     seen = set()
     for trace_id in trace_ids:
         trace = client.get_trace(trace_id, display=False)
-        root = next(span for span in trace.data.spans if span.parent_id is None)
+        root = root_span(trace)
         inputs = root.inputs
         case_id = inputs.get("case_id")
         if (
