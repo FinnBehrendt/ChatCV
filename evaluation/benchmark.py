@@ -198,7 +198,11 @@ def benchmark_reference(
             queue_id = create_uniform_review(
                 client, experiment_id, trace_ids, queue_name=queue_name
             )
+            index_id = pipeline.vectorstore_manager.index_id
+            if index_id:
+                mlflow.log_param("index_id", index_id)
             manifest = {
+                "index_id": index_id,
                 "run_id": run_id,
                 "experiment_id": experiment_id,
                 "reference_dataset_id": dataset_id,

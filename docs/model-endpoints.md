@@ -138,9 +138,13 @@ The compatible client sends text, not OpenAI-specific token IDs, and requests
 float vectors. Keep chunks within the selected model's input limit. Configuring
 local chat does not change where document chunks and search queries are embedded.
 
-When changing embedding models, use a fresh `data.vector_db_path` in YAML and
-rebuild the app image. Existing embeddings cannot be reused with a different
-model, even if dimensions match. No automatic index invalidation/deletion occurs.
+Chat and job matching select a Chroma collection under `data.vector_db_path`
+by hashing the indexed passages, chunk size and overlap, embedding provider,
+model name and endpoint. Changing `retrieval_k` or the chat model reuses the
+embeddings. Restart the app after changing documents or settings so the cached
+chat retriever picks them up. Use a new model name when replacing weights
+behind the same endpoint. Old collections, including the legacy default
+collection, stay on disk and can be removed separately when no longer needed.
 
 ## Configuration and compatibility
 

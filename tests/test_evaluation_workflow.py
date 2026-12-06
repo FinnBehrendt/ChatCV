@@ -185,7 +185,12 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         for r in [first, second]
     ]
     assert manifests[0]["queue_id"] != manifests[1]["queue_id"]
+    assert manifests[0]["index_id"] == manifests[1]["index_id"]
     for manifest in manifests:
+        assert (
+            manifest["index_id"]
+            == store.get_run(manifest["run_id"]).data.params["index_id"]
+        )
         items = list_review_queue_items(manifest["queue_id"])
         assert len(items) == 1 and str(items[0].status).lower() == "pending"
         trace = store.get_trace(items[0].item_id, display=False)

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import os
 import re
@@ -30,138 +32,50 @@ class VectorStoreManager:
             logger (logging.Logger): Logger instance for logging.
         """
         self.config = config
-        self.model_provider = ModelProvider(config, logger)
+        self.model_provider = model_provider or ModelProvider(config, logger)
         self.logger = logger
-
-    def setup_vectorstore(self) -> Chroma:
-        """
-        Initialize and populate the vector database with resume documents.
-
-        Loads CV and About Me documents, splits them into chunks, and creates a vector database.
-
-        Returns:
-            Chroma: Configured vector database instance.
-        """
-        self.logger.info("Setting up vectorstore with document ingestion")
-
-        try:
-            # Load primary CV document
-            cv_loader = PyPDFLoader(self.config.data.cv_path)
-            cv_documents = cv_loader.load()
-            self.logger.info(f"Loaded {len(cv_documents)} CV documents")
-            for doc in cv_documents:
-                doc.metadata["source"] = "cv"
-        except Exception:
-            self.logger.exception("Failed to load CV documents")
-            cv_documents = []
-
-        try:
-            # Load additional context document
-            about_loader = TextLoader(self.config.data.about_me_path)
-            about_documents = about_loader.load()
-            self.logger.info(f"Loaded {len(about_documents)} About Me documents")
-            for doc in about_documents:
-                doc.metadata["source"] = "about_me"
-        except Exception:
-            self.logger.exception("Failed to load About Me documents")
-            about_documents = []
-
-        # Combine document sources
-        all_documents = cv_documents + about_documents
-        self.logger.info(f"Total documents before splitting: {len(all_documents)}")
-
-        # Configure document chunking strategy from config
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.config.embedding.chunk_size,
-            chunk_overlap=self.config.embedding.chunk_overlap,
-        )
-        document_chunks = text_splitter.split_documents(all_documents)
-        self.logger.info(
-            f"Total document chunks after splitting: {len(document_chunks)}"
-        )
-
-        # Initialize vector database
-        embedding_function = self.model_provider.get_embedding_model()
-        vector_database = Chroma.from_documents(
-            document_chunks,
-            embedding_function,
-            persist_directory=self.config.data.vector_db_path,
-        )
-
-        self.logger.info(
-            f"Vectorstore initialized with {len(document_chunks)} document chunks"
-        )
-        return vector_database
+        self.index_id: str | None = None
 
     def get_vectorstore(self) -> Chroma:
-        """
-        Retrieve existing vector database or create new one if not found.
+        """Reuse embeddings only for the same passages and embedding settings."""
+        embedding = self.config.embedding
+        documents = DocumentHandler(self.config, self.logger).load_documents()
+        chunks = RecursiveCharacterTextSplitter(
+            chunk_size=embedding.chunk_size,
+            chunk_overlap=embedding.chunk_overlap,
+        ).split_documents(documents)
+        if not chunks:
+            raise ValueError("No documents to index")
 
-        Returns:
-            Chroma: Vector database instance.
-        """
-        vector_db_path = self.config.data.vector_db_path
-
-        # Check if vector database exists and contains data
-        if not os.path.exists(vector_db_path) or not self._is_vectorstore_populated(
-            vector_db_path
-        ):
-            self.logger.warning(
-                f"Vector database not found or empty at {vector_db_path}. Initializing..."
-            )
-            return self.setup_vectorstore()
-
-        self.logger.info(f"Loading existing vector database from {vector_db_path}")
-        embedding_function = self.model_provider.get_embedding_model()
-        return Chroma(
-            persist_directory=vector_db_path, embedding_function=embedding_function
+        provider = embedding.provider.strip().lower()
+        identity = {
+            "provider": provider,
+            "model": embedding.model,
+            "endpoint": (
+                self.config.ollama.endpoint
+                if provider == "ollama"
+                else embedding.base_url
+            ),
+            "chunk_size": embedding.chunk_size,
+            "chunk_overlap": embedding.chunk_overlap,
+            "passages": [
+                (doc.metadata["source"], doc.metadata.get("page"), doc.page_content)
+                for doc in chunks
+            ],
+        }
+        self.index_id = hashlib.sha256(
+            json.dumps(identity, sort_keys=True).encode()
+        ).hexdigest()
+        store = Chroma(
+            collection_name=f"chatcv-{self.index_id}",
+            persist_directory=self.config.data.vector_db_path,
+            embedding_function=self.model_provider.get_embedding_model(),
         )
-
-    def _is_vectorstore_populated(self, vector_db_path: str) -> bool:
-        """
-        Check if the vector database directory contains actual data.
-
-        Args:
-            vector_db_path (str): Path to the vector database directory.
-
-        Returns:
-            bool: True if the database appears to be populated, False otherwise.
-        """
-        try:
-            # Check if the directory is empty
-            if not os.listdir(vector_db_path):
-                return False
-
-            # Check for Chroma-specific files that indicate a populated database
-            chroma_files = ["chroma.sqlite3", "index"]
-            has_chroma_files = any(
-                os.path.exists(os.path.join(vector_db_path, file))
-                for file in chroma_files
-            )
-
-            if not has_chroma_files:
-                return False
-
-            # Try to load the database to verify it's valid and has content
-            embedding_function = self.model_provider.get_embedding_model()
-            temp_db = Chroma(
-                persist_directory=vector_db_path, embedding_function=embedding_function
-            )
-
-            # Check if database actually contains documents
-            collection = temp_db._collection
-            if collection.count() == 0:
-                self.logger.warning("Vector database exists but contains no documents")
-                return False
-
-            self.logger.info(f"Vector database contains {collection.count()} documents")
-            return True
-
-        except Exception:
-            self.logger.warning(
-                "Error checking vector database population", exc_info=True
-            )
-            return False
+        # Upsert deterministic IDs so interrupted or concurrent builds cannot append duplicates.
+        ids = [str(i) for i in range(len(chunks))]
+        if set(store.get(include=[])["ids"]) != set(ids):
+            store.add_documents(chunks, ids=ids)
+        return store
 
 
 class DocumentHandler:
@@ -237,7 +151,7 @@ class DocumentHandler:
 
     def load_documents(self) -> list[Document]:
         """
-        Load and prepare CV and About Me documents for summarization.
+        Load the CV and optional About Me document for indexing and summaries.
 
         Returns:
             List[Document]: Combined and annotated document list.
