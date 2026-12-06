@@ -129,7 +129,7 @@ def _check_scoring(
 
     monkeypatch.setattr(ChatRAGPipeline, "get_completion", answer)
     benchmark_id = benchmark_reference(
-        dataset_id, settings, experiment_id, "scoring test"
+        dataset_id, settings, experiment_id, "scoring test", sweep_id="test-sweep"
     )
     manifest = json.loads(
         Path(client.download_artifacts(benchmark_id, "benchmark.json")).read_text()
@@ -242,6 +242,9 @@ def _check_scoring(
         assert "Field required" in by_id["bad-label"]["errors"]["answer_judge"]
     assert by_id["judge-error"]["errors"]["answer_judge"]
     score_run = client.get_run(score_id)
+    assert score_run.data.tags["chatcv.sweep"] == "test-sweep"
+    assert score_run.data.params["vectorstore.retrieval_k"] == "8"
+    assert score_run.data.metrics["benchmark.mean_context_chars"] == 0
     assert score_run.data.tags["chatcv.source_run_id"] == benchmark_id
     assert score_run.data.metrics["judge_contract.issue_cases"] == 2
     assert not any(key.startswith("human_agreement.") for key in score_run.data.metrics)

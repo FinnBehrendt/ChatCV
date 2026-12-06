@@ -1,6 +1,8 @@
 """Exercise the native evaluation workflow without a model server."""
 
 import json
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,27 @@ import httpx
 import mlflow
 import pytest
 from mlflow.genai.datasets import get_dataset
+
+
+def test_retrieval_sweep_preview(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "evaluation.sweep",
+            "--multirun",
+            "--config-name",
+            "retrieval-18",
+            "preview=true",
+            f"hydra.sweep.dir={tmp_path}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for size in (1000, 600):
+        for k in (8, 2):
+            assert result.stdout.count(f"{size} chars, k={k}, overlap=200") == 1
 
 
 @pytest.fixture
@@ -151,7 +174,9 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
             "OpenAIEmbeddings",
             lambda **kw: embeddings(http_client=client, **kw),
         )
-        first = benchmark_reference(dataset_id, settings, tracking, "profile-a")
+        first = benchmark_reference(
+            dataset_id, settings, tracking, "profile-a", review_cases=(case["case_id"],)
+        )
         second = benchmark_reference(dataset_id, settings, tracking, "profile-b")
     assert questions == [case["question"], case["question"]]
     store = mlflow.MlflowClient()
@@ -165,7 +190,12 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
         assert len(items) == 1 and str(items[0].status).lower() == "pending"
         trace = store.get_trace(items[0].item_id, display=False)
         root = trace.data.spans[0]
+        if manifest["run_id"] == first:
+            assert trace.info.tags["chatcv.review_case"] == case["case_id"]
         assert root.outputs["answer"] == "Deployment time fell by 75%."
+        assert root.outputs["context_chars"] == len(
+            root.outputs["evidence"][0].split(": ", 1)[1]
+        )
         assert len(root.outputs["evidence"]) == 1
         assert len(root.outputs["evidence"][0]) <= 610
         assert root.inputs["configuration"]["vectorstore"]["retrieval_k"] == 1

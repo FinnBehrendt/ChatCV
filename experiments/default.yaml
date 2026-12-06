@@ -1,0 +1,12 @@
+defaults:
+  - profile: demo-ollama
+  - _self_
+
+dataset_id: null  # Register or reuse ChatCV Demo Resume v1.
+judge_run_id: null  # Set a validation run to score each benchmark.
+review_cases: []
+preview: false
+
+hydra:
+  sweep:
+    dir: artifacts/evaluation/${hydra.job.config_name}-${now:%Y%m%d-%H%M%S-%f}

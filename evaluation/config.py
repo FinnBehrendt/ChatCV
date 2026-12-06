@@ -14,7 +14,10 @@ DEFAULT_PROFILE = Path(__file__).parent / "configs" / "demo-ollama.yml"
 
 
 def load_profile(path: Path = DEFAULT_PROFILE) -> tuple[str, AppConfig]:
-    document = yaml.safe_load(path.read_text())
+    return profile_settings(yaml.safe_load(path.read_text()))
+
+
+def profile_settings(document: dict[str, Any]) -> tuple[str, AppConfig]:
     if not isinstance(document, dict) or not document.get("name"):
         raise ValueError("A benchmark profile needs a name and application settings")
     base = yaml.safe_load((ROOT / "config" / "base.yml").read_text())

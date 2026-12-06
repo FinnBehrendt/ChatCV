@@ -40,6 +40,7 @@ guardrails-ai = "*"
 start = "python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1"
 
 [feature.dev.pypi-dependencies]
+hydra-core = ">=1.3,<1.4"
 pytest = "*"
 pytest-cov = "*"
 pytest-mock = "*"
@@ -55,6 +56,7 @@ bandit = "*"
 pre-commit = "*"
 
 [feature.dev.tasks]
+eval-sweep = "python -m evaluation.sweep --multirun"
 dev = "python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --reload"
 test = { cmd = "python -m pytest tests/ -v -m 'not browser'", env = { LANGSMITH_TRACING = "false", ENVIRONMENT = "development" } }
 test-browser = { cmd = "python -m pytest tests/ -v -m browser", env = { LANGSMITH_TRACING = "false", ENVIRONMENT = "development" } }

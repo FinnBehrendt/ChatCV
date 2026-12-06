@@ -257,6 +257,17 @@ def score_benchmark(
         experiment_id=experiment_id, run_name=f"{model} | score {benchmark_id[:8]}"
     ) as run:
         run_id = run.info.run_id
+        benchmark = client.get_run(benchmark_id).data
+        if sweep_id := benchmark.tags.get("chatcv.sweep"):
+            mlflow.set_tag("chatcv.sweep", sweep_id)
+            mlflow.log_params(benchmark.params)
+            mlflow.log_metrics(
+                {
+                    key: value
+                    for key, value in benchmark.metrics.items()
+                    if key.startswith("benchmark.")
+                }
+            )
         mlflow.set_tags(
             {
                 "chatcv.kind": "benchmark_score",
