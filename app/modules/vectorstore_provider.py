@@ -79,7 +79,7 @@ class VectorStoreManager:
         embedding = self.config.embedding
         provider = embedding.provider.strip().lower()
         identity = {
-            "schema": 1,  # Bump when parsing or splitting semantics change.
+            "schema": 2,  # Bump when parsing or splitting semantics change.
             "cv": _file_digest(data.cv_path),
             "about_me": (
                 _file_digest(data.about_me_path)
@@ -101,11 +101,25 @@ class VectorStoreManager:
     def _ingest_documents(self, store: Chroma, index_id: str) -> int:
         handler = DocumentHandler(self.config, self.logger)
         documents = handler.load_documents(strict=True)
-        chunks = RecursiveCharacterTextSplitter(
-            chunk_size=self.config.embedding.chunk_size,
-            chunk_overlap=self.config.embedding.chunk_overlap,
-            add_start_index=True,
-        ).split_documents(documents)
+        overlap = self.config.embedding.chunk_overlap
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=self.config.embedding.chunk_size, chunk_overlap=overlap
+        )
+        chunks = []
+        for doc in documents:
+            offset = 0
+            for text in splitter.split_text(doc.page_content):
+                start = doc.page_content.find(text, offset)
+                if start < 0:
+                    raise ValueError("Cannot locate passage in source document")
+                chunks.append(
+                    Document(
+                        page_content=text,
+                        metadata={**doc.metadata, "start_index": start},
+                    )
+                )
+                # A short repeated passage can be smaller than the overlap.
+                offset = start + max(1, len(text) - overlap)
         if not chunks:
             raise ValueError("No documents to index")
         if self._compute_index_id() != index_id:

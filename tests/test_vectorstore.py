@@ -67,7 +67,7 @@ def test_reopen_skips_parsing_splitting_and_embedding(
     for method in (
         "app.modules.vectorstore_provider.PyPDFLoader.load",
         "app.modules.vectorstore_provider.TextLoader.load",
-        "app.modules.vectorstore_provider.RecursiveCharacterTextSplitter.split_documents",
+        "app.modules.vectorstore_provider.RecursiveCharacterTextSplitter.split_text",
         "langchain_core.embeddings.DeterministicFakeEmbedding.embed_documents",
     ):
         mocker.patch(method, side_effect=AssertionError(method))
@@ -113,19 +113,21 @@ def test_incomplete_collection_is_repaired(manager: VectorStoreManager):
     assert set(manager.get_vectorstore().get()["ids"]) == set(ids)
 
 
+@pytest.mark.parametrize("overlap", [0, 20])
 def test_passage_ids_survive_reindexing_and_distinguish_repeated_text(
-    manager: VectorStoreManager, tmp_path: Path
+    manager: VectorStoreManager, tmp_path: Path, overlap: int
 ):
     config = manager.config
     config.embedding.chunk_size = 35
-    config.embedding.chunk_overlap = 0
+    config.embedding.chunk_overlap = overlap
+    Path(config.data.about_me_path).write_text("Python developer.\n\n" * 3)
     first = manager.get_vectorstore().get(where={"source": "about_me"})
     assert len(set(first["documents"])) < len(first["ids"])
     text = Path(config.data.about_me_path).read_text()
     for content, meta in zip(first["documents"], first["metadatas"], strict=True):
         start = meta["start_index"]
         assert text[start : start + len(content)] == content
-    assert len({m["start_index"] for m in first["metadatas"]}) == len(first["ids"])
+    assert sorted(m["start_index"] for m in first["metadatas"]) == [0, 19, 38]
 
     config.data.vector_db_path = str(tmp_path / "fresh")
     config.embedding.model = "different-embedding"
