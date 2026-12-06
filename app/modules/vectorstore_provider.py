@@ -4,6 +4,7 @@ import logging
 import os
 import re
 
+import chromadb
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_core.documents import Document
@@ -12,6 +13,11 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.config import AppConfig
 from app.modules.guardrails import InputValidator
 from app.modules.model_provider import ModelProvider
+
+
+def _file_digest(path: str) -> str:
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def _passage_id(chunk: Document) -> str:
@@ -46,20 +52,40 @@ class VectorStoreManager:
         self.index_id: str | None = None
 
     def get_vectorstore(self) -> Chroma:
-        """Reuse embeddings only for the same passages and embedding settings."""
-        embedding = self.config.embedding
-        documents = DocumentHandler(self.config, self.logger).load_documents()
-        chunks = RecursiveCharacterTextSplitter(
-            chunk_size=embedding.chunk_size,
-            chunk_overlap=embedding.chunk_overlap,
-            add_start_index=True,
-        ).split_documents(documents)
-        if not chunks:
-            raise ValueError("No documents to index")
+        """Open the matching collection and only ingest missing or incomplete data."""
+        index_id = self._compute_index_id()
+        store, collection = self._open_collection(index_id)
+        expected = (collection.metadata or {}).get("passage_count")
+        if not expected or collection.count() != expected:
+            count = self._ingest_documents(store, index_id)
+            # Publish completeness only after all embedding batches succeeded.
+            collection.modify(metadata={"passage_count": count})
+        self.index_id = index_id
+        return store
 
-        ids = [_passage_id(chunk) for chunk in chunks]
+    def _open_collection(self, index_id: str) -> tuple[Chroma, chromadb.Collection]:
+        name = f"chatcv-{index_id}"
+        client = chromadb.PersistentClient(path=self.config.data.vector_db_path)
+        store = Chroma(
+            client=client,
+            collection_name=name,
+            embedding_function=self.model_provider.get_embedding_model(),
+        )
+        collection = client.get_collection(name, embedding_function=None)
+        return store, collection
+
+    def _compute_index_id(self) -> str:
+        data = self.config.data
+        embedding = self.config.embedding
         provider = embedding.provider.strip().lower()
         identity = {
+            "schema": 1,  # Bump when parsing or splitting semantics change.
+            "cv": _file_digest(data.cv_path),
+            "about_me": (
+                _file_digest(data.about_me_path)
+                if os.path.exists(data.about_me_path)
+                else None
+            ),
             "provider": provider,
             "model": embedding.model,
             "endpoint": (
@@ -69,20 +95,23 @@ class VectorStoreManager:
             ),
             "chunk_size": embedding.chunk_size,
             "chunk_overlap": embedding.chunk_overlap,
-            "passages": ids,
         }
-        self.index_id = hashlib.sha256(
-            json.dumps(identity, sort_keys=True).encode()
-        ).hexdigest()
-        store = Chroma(
-            collection_name=f"chatcv-{self.index_id}",
-            persist_directory=self.config.data.vector_db_path,
-            embedding_function=self.model_provider.get_embedding_model(),
-        )
-        # Upsert deterministic IDs so interrupted or concurrent builds cannot append duplicates.
-        if set(store.get(include=[])["ids"]) != set(ids):
-            store.add_documents(chunks, ids=ids)
-        return store
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+    def _ingest_documents(self, store: Chroma, index_id: str) -> int:
+        handler = DocumentHandler(self.config, self.logger)
+        documents = handler.load_documents(strict=True)
+        chunks = RecursiveCharacterTextSplitter(
+            chunk_size=self.config.embedding.chunk_size,
+            chunk_overlap=self.config.embedding.chunk_overlap,
+            add_start_index=True,
+        ).split_documents(documents)
+        if not chunks:
+            raise ValueError("No documents to index")
+        if self._compute_index_id() != index_id:
+            raise RuntimeError("Index inputs changed during ingestion")
+        store.add_documents(chunks, ids=[_passage_id(chunk) for chunk in chunks])
+        return len(chunks)
 
 
 class DocumentHandler:
@@ -156,44 +185,24 @@ class DocumentHandler:
             metadata={"source": "text_input", "type": "job_description"},
         )
 
-    def load_documents(self) -> list[Document]:
-        """
-        Load the CV and optional About Me document for indexing and summaries.
-
-        Returns:
-            List[Document]: Combined and annotated document list.
-        """
-        self.logger.info("Loading documents for summary generation")
-
-        try:
-            # Load CV (PDF)
-            cv_loader = PyPDFLoader(self.config.data.cv_path)
-            docs_cv = cv_loader.load()
-            self.logger.info(f"Loaded {len(docs_cv)} CV documents")
-            for doc in docs_cv:
-                doc.metadata["source"] = "cv"
-        except Exception:
-            self.logger.exception("Failed to load CV documents")
-            docs_cv = []
-
-        docs_about = []
-        about_me_path = self.config.data.about_me_path
-        if os.path.exists(about_me_path):
+    def load_documents(self, *, strict: bool = False) -> list[Document]:
+        """Allow partial summaries, but never cache a partially parsed corpus."""
+        documents: list[Document] = []
+        data = self.config.data
+        for source, loader, path in (
+            ("cv", PyPDFLoader, data.cv_path),
+            ("about_me", TextLoader, data.about_me_path),
+        ):
+            if source == "about_me" and not os.path.exists(path):
+                continue
             try:
-                about_loader = TextLoader(about_me_path)
-                docs_about = about_loader.load()
-                self.logger.info(f"Loaded {len(docs_about)} About Me documents")
-                for doc in docs_about:
-                    doc.metadata["source"] = "about_me"
+                pages = loader(path).load()
             except Exception:
-                self.logger.exception("Failed to load About Me documents")
-                docs_about = []
-        else:
-            self.logger.warning(f"About Me document not found at path: {about_me_path}")
-
-        total_docs = len(docs_cv) + len(docs_about)
-        self.logger.info(
-            f"Loaded {total_docs} documents ({len(docs_cv)} CV, {len(docs_about)} about)"
-        )
-
-        return docs_cv + docs_about
+                if strict:
+                    raise
+                self.logger.exception("Failed to load %s", source)
+                continue
+            for page in pages:
+                page.metadata["source"] = source
+            documents.extend(pages)
+        return documents

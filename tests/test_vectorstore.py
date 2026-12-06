@@ -57,6 +57,55 @@ def test_index_reuse_and_invalidation(
     assert calls.call_count == 5
 
 
+def test_reopen_skips_parsing_splitting_and_embedding(
+    manager: VectorStoreManager, mocker: MockerFixture
+):
+    original = manager.get_vectorstore().get()["ids"]
+    reopened = VectorStoreManager(
+        manager.config, manager.model_provider, manager.logger
+    )
+    for method in (
+        "app.modules.vectorstore_provider.PyPDFLoader.load",
+        "app.modules.vectorstore_provider.TextLoader.load",
+        "app.modules.vectorstore_provider.RecursiveCharacterTextSplitter.split_documents",
+        "langchain_core.embeddings.DeterministicFakeEmbedding.embed_documents",
+    ):
+        mocker.patch(method, side_effect=AssertionError(method))
+    assert reopened.get_vectorstore().get()["ids"] == original
+
+
+def test_file_contents_select_the_index(manager: VectorStoreManager, tmp_path: Path):
+    manager.get_vectorstore()
+    original_id = manager.index_id
+    copy = tmp_path / "copy.pdf"
+    copy.write_bytes(Path(manager.config.data.cv_path).read_bytes())
+    manager.config.data.cv_path = str(copy)
+    manager.get_vectorstore()
+    assert manager.index_id == original_id
+
+    # Different PDF bytes, identical extracted text.
+    with copy.open("ab") as pdf:
+        pdf.write(b"\n% metadata changed\n")
+    manager.get_vectorstore()
+    assert manager.index_id != original_id
+
+    Path(manager.config.data.about_me_path).unlink()
+    assert not manager.get_vectorstore().get(where={"source": "about_me"})["ids"]
+
+
+def test_parser_failure_does_not_cache_a_partial_index(
+    manager: VectorStoreManager, mocker: MockerFixture
+):
+    parser = mocker.patch(
+        "app.modules.vectorstore_provider.TextLoader.load",
+        side_effect=ValueError("bad text"),
+    )
+    with pytest.raises(ValueError, match="bad text"):
+        manager.get_vectorstore()
+    mocker.stop(parser)
+    assert manager.get_vectorstore().get(where={"source": "about_me"})["ids"]
+
+
 def test_incomplete_collection_is_repaired(manager: VectorStoreManager):
     store = manager.get_vectorstore()
     ids = store.get()["ids"]

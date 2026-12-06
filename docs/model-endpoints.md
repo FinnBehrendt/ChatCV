@@ -139,9 +139,12 @@ float vectors. Keep chunks within the selected model's input limit. Configuring
 local chat does not change where document chunks and search queries are embedded.
 
 Chat and job matching select a Chroma collection under `data.vector_db_path`
-by hashing the indexed passages, chunk size and overlap, embedding provider,
-model name and endpoint. Changing `retrieval_k` or the chat model reuses the
-embeddings. Restart the app after changing documents or settings so the cached
+by hashing the CV and optional About Me file contents, ingestion schema version,
+chunk size and overlap, embedding provider, model name and endpoint. Reopening
+a complete collection reads the files for hashing but skips parsing, splitting
+and embedding. A missing or mismatched passage count triggers ingestion.
+Changing `retrieval_k` or the chat model reuses the embeddings.
+Restart the app after changing documents or settings so the cached
 chat retriever picks them up. Use a new model name when replacing weights
 behind the same endpoint. Old collections, including the legacy default
 collection, stay on disk and can be removed separately when no longer needed.
