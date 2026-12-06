@@ -55,10 +55,51 @@ configuration, model digests and hashes. The manifest identifies its traces
 and review queue. The default profile and variants use local Ollama. Profiles
 merge with `config/base.yml` and bypass the application's `.env`.
 
-To compare configurations, copy the profile, change its name and settings,
-and benchmark against the same dataset. Use the same judge validation run
-to score both. Latency includes setup on the first case, so use a separate
-controlled measurement for serving throughput comparisons.
+The MLflow parameter and manifest field `index_id` identify equivalent index
+inputs even across fresh builds. In the review queue, each passage shows the
+first 12 characters of its Chroma ID. The trace and review export retain the
+full IDs in `passages`, in the same order as `evidence`. IDs hash the source,
+page, start offset and text, so changing the embedding model preserves them.
+Page numbers are one-based. The zero-based character offsets `[start, end)`
+refer to extracted page text. Use `context` to inspect the exact joined text
+sent to the model without the review labels. Older traces remain readable.
+
+### Compare configurations
+
+`pixi run eval-sweep` runs the Cartesian product of the supplied values.
+Use `preview=true` to validate each job locally without contacting MLflow or
+Ollama. Unknown fields, including nested overrides such as `+llm.top_p`, fail
+validation. With scoring enabled, a live job checks the judge run, model digest
+and registered scorer versions before generating answers.
+
+Preview the combinations with the following command.
+
+```sh
+pixi run eval-sweep embedding.chunk_size=1000,600 vectorstore.retrieval_k=8,2 preview=true
+```
+
+Save repeatable sweeps as YAML under [experiments](../experiments).
+The [#18 recipe](../experiments/retrieval-18.yaml) fixes overlap at 200 characters
+and marks three cases for review. It uses the demo profile and automatically
+registers or reuses the same 20-question release.
+
+```sh
+pixi run eval-sweep --config-name retrieval-18 preview=true
+pixi run eval-sweep --config-name retrieval-18 judge_run_id="$CHATCV_JUDGE_RUN"
+```
+
+Use the validation run ID from [step 5](#5-score-new-benchmarks). Omit
+`judge_run_id` for generation only. Select another profile with
+`profile=<filename without .yml>` and a registered release with `dataset_id=<id>`.
+Hydra writes each job's settings under `artifacts/evaluation/<sweep>/<job>/`.
+
+In MLflow, filter by the printed `chatcv.sweep` tag and
+`chatcv.kind = benchmark_score`. Compare `benchmark.mean_context_chars`
+with `judge_quality.retrieval_by_fact.rate` and `judge_quality.answer_by_fact.rate`.
+Check verdict coverage and failed generations alongside the rates. Context length
+includes the separators between passages. The first case includes index setup
+in its latency. Open the benchmark traces tagged `chatcv.review_case` to check
+the answers and retrieved evidence across variants.
 
 ## 3. Review answers and export the labels
 

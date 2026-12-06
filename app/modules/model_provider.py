@@ -9,6 +9,8 @@ from pydantic import SecretStr
 
 from app.config import AppConfig
 
+OPENAI_ENDPOINT = "https://api.openai.com/v1"
+
 
 class ModelProvider:
     """
@@ -77,7 +79,7 @@ class ModelProvider:
                 temperature=self.config.llm.temperature,
                 timeout=self.config.llm.timeout,
                 api_key=self.config.llm_api_key or self.config.openai_api_key,
-                base_url="https://api.openai.com/v1",
+                base_url=OPENAI_ENDPOINT,
             )
         if provider == "openai_compatible":
             endpoint = self._compatible_endpoint(
@@ -95,6 +97,20 @@ class ModelProvider:
             )
         raise ValueError(f"Unsupported chat provider: {provider!r}")
 
+    @property
+    def embedding_endpoint(self) -> str:
+        """Return the endpoint shared by the embedding client and index fingerprint."""
+        provider = self.config.embedding.provider.strip().lower()
+        if provider == "ollama":
+            return self.config.ollama.endpoint.rstrip("/")
+        if provider == "openai":
+            return OPENAI_ENDPOINT
+        if provider == "openai_compatible":
+            return self._compatible_endpoint(
+                self.config.embedding.base_url, "EMBEDDING_BASE_URL"
+            )
+        raise ValueError(f"Unsupported embedding provider: {provider!r}")
+
     def get_embedding_model(self) -> Embeddings:
         """
         Initialize and return the embedding model instance based on the configuration.
@@ -105,33 +121,29 @@ class ModelProvider:
             Embeddings: An embedding client independent of the chat provider.
         """
         provider = self.config.embedding.provider.strip().lower()
+        endpoint = self.embedding_endpoint
         self.logger.info(
             f"Starting initialization of embedding model '{self.config.embedding.model}'."
         )
         if provider == "ollama":
             return OllamaEmbeddings(
                 model=self.config.embedding.model,
-                base_url=self.config.ollama.endpoint,
+                base_url=endpoint,
                 client_kwargs={"timeout": self.config.ollama.timeout},
             )
         if provider == "openai":
             return OpenAIEmbeddings(
                 model=self.config.embedding.model,
                 api_key=self.config.embedding_api_key or self.config.openai_api_key,
-                base_url="https://api.openai.com/v1",
-                timeout=self.config.embedding.timeout,
-            )
-        if provider == "openai_compatible":
-            endpoint = self._compatible_endpoint(
-                self.config.embedding.base_url, "EMBEDDING_BASE_URL"
-            )
-            return OpenAIEmbeddings(
-                model=self.config.embedding.model,
                 base_url=endpoint,
-                api_key=self.config.embedding_api_key or SecretStr("not-required"),
                 timeout=self.config.embedding.timeout,
-                # Other servers may accept text but not OpenAI-specific token IDs.
-                check_embedding_ctx_length=False,
-                model_kwargs={"encoding_format": "float"},
             )
-        raise ValueError(f"Unsupported embedding provider: {provider!r}")
+        return OpenAIEmbeddings(
+            model=self.config.embedding.model,
+            base_url=endpoint,
+            api_key=self.config.embedding_api_key or SecretStr("not-required"),
+            timeout=self.config.embedding.timeout,
+            # Other servers may accept text but not OpenAI-specific token IDs.
+            check_embedding_ctx_length=False,
+            model_kwargs={"encoding_format": "float"},
+        )

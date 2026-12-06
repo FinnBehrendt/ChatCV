@@ -2,10 +2,18 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+
+from evaluation.runtime import (
+    DEFAULT_DATASET,
+    DEFAULT_EXPERIMENT,
+    DEFAULT_MLFLOW_PORT,
+    configure_environment,
+    installed_models,
+    tracking_uri,
+)
 
 
 def main() -> None:
@@ -14,7 +22,7 @@ def main() -> None:
     register = commands.add_parser(
         "register", help="Register a reference release in MLflow"
     )
-    register.add_argument("--name", default="ChatCV Demo Resume v1")
+    register.add_argument("--name", default=DEFAULT_DATASET)
     register.add_argument("--cases", type=Path)
     register.add_argument("--resume", type=Path)
     benchmark = commands.add_parser(
@@ -58,32 +66,16 @@ def main() -> None:
     score.add_argument("--ollama-port", type=int, default=11434)
     score.add_argument("--output", type=Path)
     for command in [register, benchmark, review, prepare, judge, score]:
-        command.add_argument("--mlflow-port", type=int, default=5001)
-        command.add_argument("--experiment", default="ChatCV - Evaluation")
+        command.add_argument("--mlflow-port", type=int, default=DEFAULT_MLFLOW_PORT)
+        command.add_argument("--experiment", default=DEFAULT_EXPERIMENT)
     args = parser.parse_args()
     if (
         not 1 <= args.mlflow_port <= 65535
         or not 1 <= getattr(args, "ollama_port", 11434) <= 65535
     ):
         parser.error("Ports must be between 1 and 65535")
-    os.environ.update(
-        {
-            "MLFLOW_DISABLE_TELEMETRY": "true",
-            "MLFLOW_DISABLE_AGENT_HINT": "1",
-            "LANGSMITH_TRACING": "false",
-            "LANGCHAIN_TRACING_V2": "false",
-            "PYTHON_DOTENV_DISABLED": "true",
-            "ANONYMIZED_TELEMETRY": "false",
-            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
-            "MLFLOW_MODEL_CATALOG_URI": "",
-            "MLFLOW_GENAI_EVAL_MAX_WORKERS": "1",
-            "MLFLOW_SCORER_MAX_WORKERS": "1",
-            "MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION": "true",
-            "NO_PROXY": "127.0.0.1,localhost",
-        }
-    )
+    configure_environment()
     import mlflow
-    from ollama import Client
 
     from evaluation.benchmark import (
         benchmark_reference,
@@ -91,7 +83,7 @@ def main() -> None:
     )
     from evaluation.datasets import CASES, RESUME, register_reference_dataset
 
-    uri = f"http://127.0.0.1:{args.mlflow_port}"
+    uri = tracking_uri(args.mlflow_port)
     mlflow.set_tracking_uri(uri)
     experiment = mlflow.set_experiment(args.experiment)
     client = mlflow.MlflowClient()
@@ -124,24 +116,13 @@ def main() -> None:
         from evaluation.config import DEFAULT_PROFILE, load_profile
 
         name, settings = load_profile(args.config or DEFAULT_PROFILE)
-        installed = {
-            m.model: m.digest
-            for m in Client(host=settings.ollama.endpoint, timeout=10, trust_env=False)
-            .list()
-            .models
-            if m.model and m.digest
-        }
-        names = [settings.llm.model, settings.embedding.model]
-        if any(name not in installed for name in names):
-            parser.error(
-                "Install the profile's chat and embedding models in Ollama first"
-            )
+        installed = installed_models(settings.ollama.endpoint)
         run_id = benchmark_reference(
             args.dataset_id,
             settings,
             experiment.experiment_id,
             name,
-            model_digests={n: installed[n] for n in names},
+            model_digests=installed,
         )
         manifest = json.loads(
             Path(client.download_artifacts(run_id, "benchmark.json")).read_text()
@@ -165,15 +146,7 @@ def main() -> None:
         print(f"Validated human export: {destination}")
         return
 
-    installed = {
-        m.model: m.digest
-        for m in Client(
-            host=f"http://127.0.0.1:{args.ollama_port}", timeout=10, trust_env=False
-        )
-        .list()
-        .models
-        if m.model and m.digest
-    }
+    installed = installed_models(f"http://127.0.0.1:{args.ollama_port}")
     if args.command == "score":
         from evaluation.score_benchmark import score_benchmark
 

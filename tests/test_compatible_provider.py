@@ -252,7 +252,10 @@ def test_official_openai_does_not_use_a_custom_endpoint(
     if role == "chat":
         provider.get_language_model().invoke("Example question")
     else:
-        provider.get_embedding_model().embed_query("Example text")
+        embeddings = provider.get_embedding_model()
+        # This routing test must not download a tokenizer on a cold cache.
+        monkeypatch.setattr(embeddings, "check_embedding_ctx_length", False)
+        embeddings.embed_query("Example text")
 
     assert requests_sent[0].url.host == "api.openai.com"
     assert (

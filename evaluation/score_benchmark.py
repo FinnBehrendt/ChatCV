@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -22,6 +23,7 @@ from evaluation.compare_reference_judges import (
 from evaluation.datasets import reference_hash, resume_text, scoring_rows
 from evaluation.judge_schema import FACT_SCHEMA, LEGACY_SCHEMA, registry_name
 from evaluation.reports import write_report
+from evaluation.traces import root_span
 
 POSITIVE_LABELS = {
     "retrieval_by_fact": "found",
@@ -83,7 +85,7 @@ def _benchmark_cases(
     seen = set()
     for trace_id in trace_ids:
         trace = client.get_trace(trace_id, display=False)
-        root = next(span for span in trace.data.spans if span.parent_id is None)
+        root = root_span(trace)
         inputs = root.inputs
         case_id = inputs.get("case_id")
         if (
@@ -165,8 +167,29 @@ def score_benchmark(
     ollama_port: int = 11434,
 ) -> str:
     """Reuse the exact model and scorer versions recorded by a human comparison."""
-    if destination.exists():
-        raise ValueError("Choose an unused judge report path")
+    judge = load_judge(judge_run_id, installed_models, ollama_port)
+    return score_with_judge(
+        benchmark_id, judge, destination, experiment_id=experiment_id
+    )
+
+
+@dataclass(frozen=True)
+class ValidatedJudge:
+    run_id: str
+    model_uri: str
+    digest: str
+    endpoint: str
+    schema_version: str
+    evidence: dict[str, float]
+    versions: dict[str, int]
+    names: dict[str, str]
+    scorers: list[Scorer]
+
+
+def load_judge(
+    judge_run_id: str, installed_models: dict[str, str], ollama_port: int
+) -> ValidatedJudge:
+    """Resolve all pinned judge artifacts before generating benchmark answers."""
     client = MlflowClient()
     validation = client.get_run(judge_run_id)
     evidence = {
@@ -198,7 +221,6 @@ def score_benchmark(
     endpoint = f"http://127.0.0.1:{ollama_port}/v1/chat/completions"
 
     with TemporaryDirectory(prefix="chatcv-score-") as temporary:
-        work = Path(temporary)
         prompts = json.loads(
             Path(
                 client.download_artifacts(judge_run_id, "judge_prompts.json", temporary)
@@ -210,9 +232,6 @@ def score_benchmark(
                     judge_run_id, "registered_judges.json", temporary
                 )
             ).read_text()
-        )
-        dataset_id, reference_text, cases, failed = _benchmark_cases(
-            client, benchmark_id, work
         )
     scorers: list[Scorer] = []
     names = {}
@@ -252,41 +271,80 @@ def score_benchmark(
         )
         names[role] = name
 
+    return ValidatedJudge(
+        run_id=judge_run_id,
+        model_uri=model_uri,
+        digest=digest,
+        endpoint=endpoint,
+        schema_version=schema_version,
+        evidence=evidence,
+        versions=versions,
+        names=names,
+        scorers=scorers,
+    )
+
+
+def score_with_judge(
+    benchmark_id: str, judge: ValidatedJudge, destination: Path, *, experiment_id: str
+) -> str:
+    if destination.exists():
+        raise ValueError("Choose an unused judge report path")
+    client = MlflowClient()
+    with TemporaryDirectory(prefix="chatcv-score-") as temporary:
+        dataset_id, reference_text, cases, failed = _benchmark_cases(
+            client, benchmark_id, Path(temporary)
+        )
+    model = judge.model_uri.removeprefix("ollama:/")
     mlflow.set_experiment(experiment_id=experiment_id)
     with mlflow.start_run(
         experiment_id=experiment_id, run_name=f"{model} | score {benchmark_id[:8]}"
     ) as run:
         run_id = run.info.run_id
+        benchmark = client.get_run(benchmark_id).data
+        if sweep_id := benchmark.tags.get("chatcv.sweep"):
+            mlflow.set_tag("chatcv.sweep", sweep_id)
+            mlflow.log_params(benchmark.params)
+            mlflow.log_metrics(
+                {
+                    key: value
+                    for key, value in benchmark.metrics.items()
+                    if key.startswith("benchmark.")
+                }
+            )
         mlflow.set_tags(
             {
                 "chatcv.kind": "benchmark_score",
                 "chatcv.source_run_id": benchmark_id,
                 "chatcv.reference_dataset_id": dataset_id,
-                "chatcv.judge_validation_run_id": judge_run_id,
-                "chatcv.judge_schema": schema_version,
+                "chatcv.judge_validation_run_id": judge.run_id,
+                "chatcv.judge_schema": judge.schema_version,
             }
         )
         mlflow.log_params(
-            {"model": model_uri, "model_digest": digest, "ollama_endpoint": endpoint}
+            {
+                "model": judge.model_uri,
+                "model_digest": judge.digest,
+                "ollama_endpoint": judge.endpoint,
+            }
         )
         rows = scoring_rows(cases, reference_text)
-        evaluations = evaluate_saved_cases(rows, scorers) if rows else {}
+        evaluations = evaluate_saved_cases(rows, judge.scorers) if rows else {}
         verdicts = [
-            compare_case(case, evaluations.get(case["case_id"], {}), names)
+            compare_case(case, evaluations.get(case["case_id"], {}), judge.names)
             for case in cases
         ]
         summary = _quality_summary(verdicts, cases)
-        publish_verdicts(cases, verdicts, run_id, model_uri, with_human=False)
+        publish_verdicts(cases, verdicts, run_id, judge.model_uri, with_human=False)
         report = {
             "run_id": run_id,
             "benchmark_run_id": benchmark_id,
             "reference_dataset_id": dataset_id,
-            "judge_validation_run_id": judge_run_id,
-            "validation_metrics": evidence,
-            "model": model_uri,
-            "model_digest": digest,
-            "registered_judges": versions,
-            "schema_version": schema_version,
+            "judge_validation_run_id": judge.run_id,
+            "validation_metrics": judge.evidence,
+            "model": judge.model_uri,
+            "model_digest": judge.digest,
+            "registered_judges": judge.versions,
+            "schema_version": judge.schema_version,
             "summary": summary,
             "cases": verdicts,
             "failed_generation": failed,

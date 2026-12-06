@@ -29,6 +29,7 @@ from evaluation.judge_schema import (
 )
 from evaluation.reference_review import FACT_LABELS
 from evaluation.reports import write_report
+from evaluation.traces import root_span
 
 INFERENCE_PARAMS = {"temperature": 0, "max_tokens": 1200, "reasoning_effort": "low"}
 
@@ -203,7 +204,7 @@ def publish_verdicts(
                 raise
             trace = None
         if trace is not None:
-            root = next(s for s in trace.data.spans if s.parent_id is None)
+            root = root_span(trace)
             if (
                 root.inputs.get("question") != original["question"]
                 or not isinstance(root.outputs, dict)

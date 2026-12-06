@@ -291,7 +291,7 @@ if __name__ == "__main__":
     if args.ingest:
         rag_logger.info("Initializing vector database...")
         pipeline = get_chat_pipeline()
-        pipeline.vectorstore_manager.setup_vectorstore()
+        pipeline.vectorstore_manager.get_vectorstore()
         rag_logger.info("Vector database initialization complete.")
     else:
         rag_logger.info(

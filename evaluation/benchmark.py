@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import mlflow
+from langchain.chains.combine_documents.base import DEFAULT_DOCUMENT_SEPARATOR
 from mlflow import MlflowClient
 from mlflow.genai.datasets import get_dataset
 from mlflow.genai.scorers import scorer
@@ -14,6 +15,7 @@ from mlflow.genai.scorers import scorer
 from evaluation.datasets import reference_hash
 from evaluation.reference_review import collect_case_reviews, create_uniform_review
 from evaluation.reports import write_report
+from evaluation.traces import root_span
 
 if TYPE_CHECKING:
     from mlflow.entities import LiveSpan
@@ -55,17 +57,43 @@ def _capture(
         if not result["completed"]:
             raise RuntimeError(answer)
         evidence = []
+        passages = []
         for source in result["sources"]:
             page = source.metadata.get("page")
             label = f"Page {page + 1}" if isinstance(page, int) else "Resume"
             evidence.append(f"{label}: {source.page_content}")
+            start = source.metadata["start_index"]
+            passages.append(
+                {
+                    "id": source.id,
+                    "source": source.metadata["source"],
+                    "page": page + 1 if isinstance(page, int) else None,
+                    "start": start,
+                    "end": start + len(source.page_content),
+                }
+            )
     except Exception as error:
         span.set_outputs({"answer": None, "evidence": [], "error": str(error)})
         mlflow.update_current_trace(response_preview=f"**Execution failed**\n\n{error}")
         raise
-    output = {"answer": answer, "evidence": evidence}
+    context = DEFAULT_DOCUMENT_SEPARATOR.join(
+        source.page_content for source in result["sources"]
+    )
+    output = {
+        "answer": answer,
+        "evidence": evidence,
+        "passages": passages,
+        "context": context,
+        "context_chars": len(context),
+    }
     span.set_outputs(output)
-    sources = "\n\n".join(evidence) or "No passages retrieved."
+    sources = (
+        "\n\n".join(
+            f"`{passage['id'][:12]}` {text}"
+            for passage, text in zip(passages, evidence, strict=True)
+        )
+        or "No passages retrieved."
+    )
     mlflow.update_current_trace(
         response_preview=f"**Answer**\n\n{answer}\n\n**Retrieved sources**\n\n{sources}"
     )
@@ -84,11 +112,18 @@ def benchmark_reference(
     profile_name: str,
     *,
     model_digests: dict[str, str] | None = None,
+    sweep_id: str | None = None,
+    review_cases: tuple[str, ...] = (),
 ) -> str:
     """Predict fresh answers even when a dataset contains earlier saved outputs."""
     from app.modules.rag_pipeline import ChatRAGPipeline
     from evaluation.config import execution_configuration, execution_identity
 
+    models = [settings.llm.model, settings.embedding.model]
+    if model_digests is not None and not all(m in model_digests for m in models):
+        raise ValueError(
+            "Install the profile's chat and embedding models in Ollama first"
+        )
     dataset = get_dataset(dataset_id=dataset_id)
 
     records = dataset.to_df().to_dict("records")
@@ -117,11 +152,15 @@ def benchmark_reference(
         )
     if not cases:
         raise ValueError("Dataset has no reference cases")
+    if missing := set(review_cases) - cases.keys():
+        raise ValueError(f"Unknown review cases: {sorted(missing)}")
 
     mlflow.set_experiment(experiment_id=experiment_id)
     client = MlflowClient()
     identity = execution_identity(settings)
-    identity["model_digests"] = model_digests or {}
+    identity["model_digests"] = (
+        {m: model_digests[m] for m in models} if model_digests else {}
+    )
     with TemporaryDirectory(prefix="chatcv-benchmark-") as temporary:
         isolated = settings.model_copy(deep=True)
         work = Path(temporary)
@@ -142,6 +181,8 @@ def benchmark_reference(
             span = mlflow.get_current_active_span()
             if span is None:
                 raise RuntimeError("MLflow prediction trace is unavailable")
+            if case_id in review_cases:
+                mlflow.update_current_trace(tags={"chatcv.review_case": case_id})
             return _capture(pipeline, cases[case_id], span, configuration)
 
         with mlflow.start_run(
@@ -150,6 +191,18 @@ def benchmark_reference(
             run_id = run.info.run_id
             mlflow.set_tags(
                 {"chatcv.kind": "benchmark", "chatcv.reference_dataset_id": dataset_id}
+            )
+            if sweep_id:
+                mlflow.set_tag("chatcv.sweep", sweep_id)
+            mlflow.log_params(
+                {
+                    "embedding.chunk_size": settings.embedding.chunk_size,
+                    "embedding.chunk_overlap": settings.embedding.chunk_overlap,
+                    "vectorstore.retrieval_k": settings.vectorstore.retrieval_k,
+                    "embedding.model": settings.embedding.model,
+                    "llm.model": settings.llm.model,
+                    "llm.temperature": settings.llm.temperature,
+                }
             )
             mlflow.log_dict(identity, "configuration.json")
             mlflow.log_artifact(settings.data.cv_path, "corpus")
@@ -169,7 +222,11 @@ def benchmark_reference(
             queue_id = create_uniform_review(
                 client, experiment_id, trace_ids, queue_name=queue_name
             )
+            index_id = pipeline.vectorstore_manager.index_id
+            if index_id:
+                mlflow.log_param("index_id", index_id)
             manifest = {
+                "index_id": index_id,
                 "run_id": run_id,
                 "experiment_id": experiment_id,
                 "reference_dataset_id": dataset_id,
@@ -181,19 +238,23 @@ def benchmark_reference(
             }
             mlflow.log_dict(manifest, "benchmark.json")
             mlflow.set_tags({"chatcv.review_queue": queue_name})
-            durations = [
-                client.get_trace(trace_id, display=False).info.execution_duration
-                for trace_id in trace_ids
-            ]
-            latencies = [duration for duration in durations if duration is not None]
-            mlflow.log_metrics(
-                {
-                    "benchmark.cases": len(cases),
-                    "benchmark.mean_latency_ms": (
-                        sum(latencies) / len(latencies) if latencies else 0
-                    ),
-                }
+            latencies, lengths = [], []
+            for trace_id in trace_ids:
+                trace = client.get_trace(trace_id, display=False)
+                if trace.info.execution_duration is not None:
+                    latencies.append(trace.info.execution_duration)
+                root = root_span(trace)
+                if isinstance(root.outputs, dict) and "context_chars" in root.outputs:
+                    lengths.append(root.outputs["context_chars"])
+            mlflow.log_metric("benchmark.cases", len(cases))
+            mlflow.log_metric(
+                "benchmark.mean_latency_ms",
+                sum(latencies) / len(latencies) if latencies else 0,
             )
+            if lengths:
+                mlflow.log_metric(
+                    "benchmark.mean_context_chars", sum(lengths) / len(lengths)
+                )
     return run_id
 
 
