@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
@@ -120,6 +120,8 @@ class AppConfig(BaseSettings):
     conversation_max_turns: int = Field(default=20, gt=0)
     conversation_idle_minutes: int = Field(default=30, gt=0)
     conversation_capacity: int = Field(default=100, gt=0)
+    monitoring_destination: Literal["off", "mlflow"] = "off"
+    monitoring_sample_percent: int = Field(default=100, ge=0, le=100)
     openai_api_key: SecretStr | None = Field(
         default=None, alias="OPENAI_API_KEY", repr=False
     )
@@ -152,6 +154,10 @@ class AppConfig(BaseSettings):
         env_file = ".env"
         env_file_encoding = "utf-8"
         extra = "allow"
+
+    @property
+    def monitoring_enabled(self) -> bool:
+        return self.monitoring_destination != "off"
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

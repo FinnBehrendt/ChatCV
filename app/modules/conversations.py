@@ -31,8 +31,11 @@ class ConversationCapacity(Exception):
 class Generation:
     """A reserved turn: bind its revision before scheduling, release after work."""
 
-    def __init__(self, revision: int, release: Callable[[], None]) -> None:
+    def __init__(
+        self, revision: int, release: Callable[[], None], *, first_turn: bool
+    ) -> None:
         self._revision = revision
+        self.first_turn = first_turn
         self._release = release
         self._lock = threading.Lock()
         self._started = False
@@ -80,8 +83,10 @@ class Conversation:
         if not self._generation_lock.acquire(blocking=False):
             raise ConversationBusy
         try:
-            revision, _ = self.snapshot()
-            return Generation(revision, self._generation_lock.release)
+            revision, messages = self.snapshot()
+            return Generation(
+                revision, self._generation_lock.release, first_turn=not messages
+            )
         except BaseException:
             self._generation_lock.release()
             raise

@@ -32,7 +32,10 @@ try:
     langsmith_tracing = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
     langsmith_api_key = os.getenv("LANGSMITH_API_KEY")
 
-    if langsmith_tracing and langsmith_api_key:
+    if config.monitoring_enabled:
+        LANGSMITH_AVAILABLE = False
+        rag_logger.info("LangSmith tracing disabled by live monitoring")
+    elif langsmith_tracing and langsmith_api_key:
         LANGSMITH_AVAILABLE = True
         rag_logger.info("LangSmith tracing enabled")
     else:

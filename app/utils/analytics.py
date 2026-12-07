@@ -44,6 +44,7 @@ class AdvancedAnalytics:
         # Initialize LangSmith client if enabled and configured
         langsmith_enabled = (
             LANGSMITH_AVAILABLE
+            and not self.config.monitoring_enabled
             and self.config.langsmith_api_key
             and os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
         )
@@ -57,7 +58,9 @@ class AdvancedAnalytics:
                 self.langsmith_client = None
         else:
             self.langsmith_client = None
-            if not LANGSMITH_AVAILABLE:
+            if self.config.monitoring_enabled:
+                analytics_logger.info("LangSmith analytics disabled by live monitoring")
+            elif not LANGSMITH_AVAILABLE:
                 analytics_logger.info("LangSmith not available")
             elif not self.config.langsmith_api_key:
                 analytics_logger.info("LangSmith disabled - no API key")
@@ -82,6 +85,8 @@ class AdvancedAnalytics:
         This method initializes a new run in LangSmith tracking if the client is available
         and the session is not already active.
         """
+        if self.config.monitoring_enabled:
+            return
         analytics_logger.info("Starting chat session for company: %s", company)
 
         if (
@@ -157,7 +162,11 @@ class AdvancedAnalytics:
             )
 
             # End LangSmith run if available
-            if self.langsmith_client and session_info.get("run_id"):
+            if (
+                not self.config.monitoring_enabled
+                and self.langsmith_client
+                and session_info.get("run_id")
+            ):
                 try:
                     self.langsmith_client.update_run(
                         session_info["run_id"],
@@ -291,6 +300,8 @@ def log_chat_interaction(
         response (str): Response text.
         response_time (float): Time taken to generate the response in seconds.
     """
+    if config.monitoring_enabled:
+        return
     try:
         log_entry = {
             "timestamp": datetime.now(UTC).isoformat(),
