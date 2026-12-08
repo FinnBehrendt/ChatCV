@@ -1,6 +1,9 @@
 """Send allowlisted chat spans to an isolated MLflow experiment via OTLP/HTTP."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 import httpx
@@ -16,10 +19,14 @@ from opentelemetry.proto.common.v1.common_pb2 import (
 )
 from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
 
-from app.monitoring.chat import ChatReport
+if TYPE_CHECKING:
+    from app.monitoring.chat import ChatReport
 
 LIVE_EXPERIMENT = "ChatCV Live Monitoring"
 SPAN_NAME = "ChatCV /chat"
+JUDGE_INPUT_SCHEMA = "numbered-passages-v1"
+JUDGE_INPUT_TAG = "chatcv.judge_input_schema"
+EVIDENCE_SOURCES_ATTRIBUTE = "chatcv.evidence_sources"
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -54,17 +61,23 @@ def _trace_payload(report: ChatReport) -> bytes:
         *(_text(f"mlflow.traceTag.{key}", value) for key, value in tags.items()),
     ]
     if report.selected and (content := report.content) is not None:
-        passages = []
-        for passage in content.evidence:
-            fields = [
+        # Native MLflow judges interpolate root inputs and outputs. Keep source
+        # labels in a span attribute so they remain available for human review.
+        passages = [
+            _object(
                 KeyValue(key="position", value=AnyValue(int_value=passage.position)),
                 _text("text", passage.text),
-            ]
-            if passage.source is not None:
-                fields.append(_text("source", passage.source))
-            passages.append(_object(*fields))
-
+            )
+            for passage in content.evidence
+        ]
+        sources = [
+            _text(str(passage.position), passage.source)
+            for passage in content.evidence
+            if passage.source is not None
+        ]
         attributes += [
+            _text(f"mlflow.traceTag.{JUDGE_INPUT_TAG}", JUDGE_INPUT_SCHEMA),
+            KeyValue(key=EVIDENCE_SOURCES_ATTRIBUTE, value=_object(*sources)),
             KeyValue(
                 key="mlflow.spanInputs",
                 value=_object(_text("question", content.question)),

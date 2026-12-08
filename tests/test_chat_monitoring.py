@@ -615,11 +615,20 @@ def test_blocked_export_does_not_delay_chat_and_drops_on_saturation(
     assert first.outputs == {
         "answer": ANSWER,
         "evidence": [
-            {"position": 1, "text": DOCUMENTS[0].page_content, "source": "cv"},
-            {"position": 2, "text": DOCUMENTS[1].page_content, "source": "about_me"},
+            {"position": 1, "text": DOCUMENTS[0].page_content},
+            {"position": 2, "text": DOCUMENTS[1].page_content},
             {"position": 3, "text": DOCUMENTS[2].page_content},
         ],
     }
+    assert first.attributes[live_mlflow.EVIDENCE_SOURCES_ATTRIBUTE] == {
+        "1": "cv",
+        "2": "about_me",
+    }
+    assert first.attributes[f"mlflow.traceTag.{live_mlflow.JUDGE_INPUT_TAG}"] == (
+        live_mlflow.JUDGE_INPUT_SCHEMA
+    )
+    assert follow_up.outputs is None
+    assert f"mlflow.traceTag.{live_mlflow.JUDGE_INPUT_TAG}" not in follow_up.attributes
     assert first.attributes["mlflow.traceTag.chatcv.selected"] == "true"
     assert "sentinel-" not in str(first.to_dict())
     assert "Chat trace queue full (total dropped: 1)" in caplog.text
