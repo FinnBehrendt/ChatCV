@@ -121,6 +121,7 @@ class ChatObservation:
     def __init__(self) -> None:
         self.started_at = datetime.now(UTC)
         self.started = monotonic()
+        self.response_finished_at: float | None = None
         self.request_id = str(uuid4())
         self.company: str | None = None
         self.outcome: Outcome | None = None
@@ -137,7 +138,10 @@ class ChatObservation:
             self.content = lambda: _select_content(question, result)
 
     def report(self, outcome: Outcome, settings: AppConfig) -> ChatReport:
-        latency_ms = (monotonic() - self.started) * 1000
+        ended_at = self.response_finished_at
+        latency_ms = (
+            (monotonic() if ended_at is None else ended_at) - self.started
+        ) * 1000
         reason: SelectionReason
         content = None
         if outcome != "completed":
@@ -243,6 +247,7 @@ class ChatMonitoringMiddleware:
                 "more_body"
             ):
                 response_finished = True
+                observation.response_finished_at = monotonic()
 
         try:
             await self.app(scope, watch_receive, watch_send)

@@ -122,6 +122,7 @@ class AppConfig(BaseSettings):
     conversation_capacity: int = Field(default=100, gt=0)
     monitoring_destination: Literal["off", "mlflow"] = "off"
     monitoring_sample_percent: int = Field(default=100, ge=0, le=100)
+    monitoring_mlflow_tracking_uri: str = Field(default="", repr=False)
     openai_api_key: SecretStr | None = Field(
         default=None, alias="OPENAI_API_KEY", repr=False
     )

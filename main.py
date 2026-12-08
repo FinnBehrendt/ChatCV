@@ -5,6 +5,7 @@ A FastAPI application that transforms static resumes into intelligent,
 conversational experiences using RAG (Retrieval-Augmented Generation).
 """
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from fastapi.templating import Jinja2Templates
 from app.api.routes import router as chat_router
 from app.config import config
 from app.deployment import require_single_worker
-from app.monitoring.chat import ChatMonitoringMiddleware
+from app.monitoring.chat import ChatMonitoringMiddleware, disabled_receiver
+from app.monitoring.export import ChatReportExporter
 from app.utils.logging_config import main_logger
 
 # Initialize logging
@@ -98,11 +100,27 @@ async def startup_event() -> None:
                 "Live monitoring overrides LangSmith tracing and local chat content analytics"
             )
         if getattr(app.state, "chat_report_receiver", None) is None:
-            logger.warning("Live monitoring enabled without a chat report receiver")
+            tracking_uri = config.monitoring_mlflow_tracking_uri.strip()
+            if tracking_uri:
+                from app.monitoring.mlflow import MlflowChatTraceSink
+
+                exporter = ChatReportExporter(MlflowChatTraceSink(tracking_uri))
+                app.state.chat_report_receiver = exporter
+                app.state.chat_report_exporter = exporter
+            else:
+                logger.warning(
+                    "Live monitoring enabled without a dedicated tracking URI"
+                )
     logger.info("ChatCV application startup completed")
 
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
     """Handle application shutdown tasks."""
+    exporter = getattr(app.state, "chat_report_exporter", None)
+    if exporter is not None:
+        app.state.chat_report_receiver = disabled_receiver
+        app.state.chat_report_exporter = None
+        await asyncio.to_thread(exporter.close)
+        app.state.chat_report_receiver = None
     logger.info("ChatCV application shutting down")

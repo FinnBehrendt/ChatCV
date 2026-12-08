@@ -1,7 +1,9 @@
 import asyncio
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -14,6 +16,10 @@ from langchain_core.callbacks import CallbackManager
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableLambda
 from langsmith import run_trees, utils
+from mlflow.entities import Span
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+)
 from pydantic import ValidationError
 
 import main
@@ -22,6 +28,8 @@ from app.auth import auth
 from app.config import AppConfig
 from app.modules import conversations, rag_pipeline
 from app.monitoring import chat as monitoring
+from app.monitoring import mlflow as live_mlflow
+from app.monitoring.export import ChatReportExporter
 from app.utils import analytics
 
 INVITE = "sentinel-invite-code"
@@ -110,6 +118,10 @@ def test_tracking_url_alone_leaves_chat_and_legacy_analytics_unchanged(
     settings = AppConfig(_env_file=None)
     assert settings.monitoring_destination == "off"
     pilot.settings.monitoring_destination = settings.monitoring_destination
+    pilot.settings.monitoring_mlflow_tracking_uri = "http://tracking.invalid"
+    _mlflow_transport(
+        monkeypatch, lambda _request: pytest.fail("unexpected tracker access")
+    )
 
     with TestClient(main.app, base_url="http://localhost") as client:
         assert client.get("/health").status_code == 200
@@ -460,3 +472,186 @@ def test_serialization_error_cannot_export_completed_content(
     assert report.outcome == "error"
     assert report.content is None
     projection.assert_not_called()
+
+
+def _use_live_receiver(pilot: Pilot, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main.app.state, "chat_report_receiver", None)
+    pilot.settings.monitoring_mlflow_tracking_uri = "http://synthetic-tracker.invalid"
+
+
+def _mlflow_transport(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    monkeypatch.setattr(
+        httpx.HTTPTransport,
+        "handle_request",
+        lambda _transport, request: handler(request),
+    )
+
+
+def _active_live_experiment(request: httpx.Request) -> httpx.Response:
+    assert request.url.path == "/api/2.0/mlflow/experiments/get-by-name"
+    assert request.url.params["experiment_name"] == live_mlflow.LIVE_EXPERIMENT
+    return httpx.Response(
+        200, json={"experiment": {"experiment_id": "42", "lifecycle_stage": "active"}}
+    )
+
+
+def _span_from_export(request: httpx.Request) -> Span:
+    assert request.url.path == "/v1/traces"
+    assert request.headers["x-mlflow-experiment-id"] == "42"
+    data = ExportTraceServiceRequest.FromString(request.content)
+    (resource,) = data.resource_spans
+    (scope,) = resource.scope_spans
+    (root,) = scope.spans
+    assert not root.parent_span_id
+    return Span.from_otel_proto(root)
+
+
+def _acknowledge_export() -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "application/x-protobuf"})
+
+
+def test_tracker_startup_outage_and_recovery_preserve_conversation(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    _use_live_receiver(pilot, monkeypatch)
+    failed = Event()
+    recovered = Event()
+    posted: list[Span] = []
+    calls: list[str] = []
+    available = Event()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request.method)
+        if not available.is_set():
+            failed.set()
+            raise httpx.ConnectError("sentinel-tracker-error", request=request)
+        if request.method == "GET":
+            return _active_live_experiment(request)
+        posted.append(_span_from_export(request))
+        recovered.set()
+        return _acknowledge_export()
+
+    _mlflow_transport(monkeypatch, handle)
+
+    with TestClient(main.app, base_url="http://localhost") as client:
+        assert client.get("/health").status_code == 200
+        assert calls == []
+        first = client.post("/chat", json={"query": QUESTION})
+        assert first.status_code == 200
+        assert first.json()["answer"]["answer"] == ANSWER
+        assert failed.wait(3)
+        assert client.get("/chat/conversation").json()["messages"] == [
+            {"role": "user", "content": QUESTION},
+            {"role": "assistant", "content": ANSWER},
+        ]
+
+        available.set()
+        assert (
+            client.post("/chat", json={"query": "Synthetic follow-up"}).status_code
+            == 200
+        )
+        assert recovered.wait(3)
+
+    assert calls == ["GET", "GET", "POST"]
+    (root,) = posted
+    assert root.inputs is None and root.outputs is None
+    assert root.attributes["mlflow.traceTag.chatcv.selected"] == "false"
+    assert root.attributes["mlflow.traceTag.chatcv.selection_reason"] == "follow_up"
+    assert "Chat trace export failed (total failed: 1)" in caplog.text
+    assert "Chat trace export recovered" in caplog.text
+    assert "sentinel-tracker-error" not in caplog.text
+
+
+def test_blocked_export_does_not_delay_chat_and_drops_on_saturation(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    _use_live_receiver(pilot, monkeypatch)
+    monkeypatch.setattr(
+        main, "ChatReportExporter", lambda sink: ChatReportExporter(sink, capacity=1)
+    )
+    entered = Event()
+    release = Event()
+    second_export = Event()
+    posted: list[Span] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return _active_live_experiment(request)
+        posted.append(_span_from_export(request))
+        if len(posted) == 1:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second_export.set()
+        return _acknowledge_export()
+
+    _mlflow_transport(monkeypatch, handle)
+    # A controlled request clock makes it possible to assert the exact span
+    # duration after exporting at a later time.
+    ticks = iter([100.0, 100.125, 102.0, 102.25, 104.0, 104.375])
+    monkeypatch.setattr(monitoring, "monotonic", lambda: next(ticks))
+
+    with TestClient(main.app, base_url="http://localhost") as client:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+
+                def chat() -> httpx.Response:
+                    return client.post("/chat", json={"query": QUESTION})
+
+                assert executor.submit(chat).result(timeout=3).status_code == 200
+                assert entered.wait(3)
+                assert executor.submit(chat).result(timeout=3).status_code == 200
+                assert executor.submit(chat).result(timeout=3).status_code == 200
+            finally:
+                release.set()
+        assert second_export.wait(3)
+
+    first, follow_up = posted
+    assert first.end_time_ns - first.start_time_ns == 125_000_000
+    assert follow_up.end_time_ns - follow_up.start_time_ns == 250_000_000
+    assert abs(first.start_time_ns / 1e9 - datetime.now(UTC).timestamp()) < 15
+    assert first.trace_id != follow_up.trace_id
+    assert first.inputs == {"question": QUESTION}
+    assert first.outputs == {
+        "answer": ANSWER,
+        "evidence": [
+            {"position": 1, "text": DOCUMENTS[0].page_content, "source": "cv"},
+            {"position": 2, "text": DOCUMENTS[1].page_content, "source": "about_me"},
+            {"position": 3, "text": DOCUMENTS[2].page_content},
+        ],
+    }
+    assert first.attributes["mlflow.traceTag.chatcv.selected"] == "true"
+    assert "sentinel-" not in str(first.to_dict())
+    assert "Chat trace queue full (total dropped: 1)" in caplog.text
+
+
+def test_shutdown_is_bounded_even_when_tracker_never_responds(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    _use_live_receiver(pilot, monkeypatch)
+    entered = Event()
+    release = Event()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        entered.set()
+        release.wait(6)
+        return httpx.Response(503)
+
+    _mlflow_transport(monkeypatch, handle)
+
+    exporter: ChatReportExporter | None = None
+    try:
+        with TestClient(main.app, base_url="http://localhost") as client:
+            assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+            assert entered.wait(3)
+            assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+            exporter = main.app.state.chat_report_exporter
+            started = time.monotonic()
+        assert time.monotonic() - started < 3
+        assert "discarded at shutdown: 1, worker still active: True" in caplog.text
+        assert main.app.state.chat_report_receiver is None
+    finally:
+        release.set()
+        # Let the background worker unwind within the test fixture's lifetime.
+        if exporter is not None:
+            exporter.close()
