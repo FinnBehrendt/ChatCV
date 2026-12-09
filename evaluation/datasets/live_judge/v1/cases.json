@@ -1,0 +1,259 @@
+{
+  "version": "live-synthetic-v1",
+  "cases": [
+    {
+      "case_id": "pipeline-1",
+      "group": "pipeline",
+      "split": "calibration",
+      "kind": "correct",
+      "change": "original",
+      "question": "Which tools did Mara use for the data pipeline?",
+      "answer": "She used Python and PostgreSQL.",
+      "passages": [
+        "Mara Vale built a data pipeline in Python.",
+        "She used PostgreSQL to store its output."
+      ]
+    },
+    {
+      "case_id": "pipeline-2",
+      "group": "pipeline",
+      "split": "calibration",
+      "kind": "partially_unsupported",
+      "change": "substituted one tool",
+      "question": "Which tools did Mara use for the data pipeline?",
+      "answer": "She used Python and MySQL.",
+      "passages": [
+        "Mara Vale built a data pipeline in Python.",
+        "She used PostgreSQL to store its output."
+      ]
+    },
+    {
+      "case_id": "pipeline-3",
+      "group": "pipeline",
+      "split": "calibration",
+      "kind": "unsupported",
+      "change": "replaced both tools",
+      "question": "Which tools did Mara use for the data pipeline?",
+      "answer": "She used Java and MongoDB.",
+      "passages": [
+        "Mara Vale built a data pipeline in Python.",
+        "She used PostgreSQL to store its output."
+      ]
+    },
+    {
+      "case_id": "team-1",
+      "group": "team",
+      "split": "calibration",
+      "kind": "correct",
+      "change": "original",
+      "question": "How many people did Timo supervise at Spruce Lantern?",
+      "answer": "He supervised four people.",
+      "passages": [
+        "Timo Alder supervised a team of four at Spruce Lantern.",
+        "The company is based in Bremen."
+      ]
+    },
+    {
+      "case_id": "team-2",
+      "group": "team",
+      "split": "calibration",
+      "kind": "irrelevant",
+      "change": "substituted an adjacent fact",
+      "question": "How many people did Timo supervise at Spruce Lantern?",
+      "answer": "Spruce Lantern is based in Bremen.",
+      "passages": [
+        "Timo Alder supervised a team of four at Spruce Lantern.",
+        "The company is based in Bremen."
+      ]
+    },
+    {
+      "case_id": "team-3",
+      "group": "team",
+      "split": "calibration",
+      "kind": "unjustified_abstention",
+      "change": "withheld a documented fact",
+      "question": "How many people did Timo supervise at Spruce Lantern?",
+      "answer": "The material does not specify the team size.",
+      "passages": [
+        "Timo Alder supervised a team of four at Spruce Lantern.",
+        "The company is based in Bremen."
+      ]
+    },
+    {
+      "case_id": "course-1",
+      "group": "course",
+      "split": "calibration",
+      "kind": "partially_unsupported",
+      "change": "added an undocumented topic",
+      "question": "What did Noor teach in the evening course?",
+      "answer": "She taught introductory statistics and deep learning.",
+      "passages": [
+        "Noor Finch taught introductory statistics in an evening course.",
+        "Noor also ran a weekend hiking group."
+      ]
+    },
+    {
+      "case_id": "course-2",
+      "group": "course",
+      "split": "calibration",
+      "kind": "irrelevant",
+      "change": "added a substantial tangent",
+      "question": "What did Noor teach in the evening course?",
+      "answer": "She taught introductory statistics. Her hiking group met on weekends and organized outdoor trips.",
+      "passages": [
+        "Noor Finch taught introductory statistics in an evening course.",
+        "Noor also ran a weekend hiking group."
+      ]
+    },
+    {
+      "case_id": "release-1",
+      "group": "release",
+      "split": "calibration",
+      "kind": "justified_abstention",
+      "change": "original with missing evidence",
+      "question": "When did Elio release the prototype, and what was its budget?",
+      "answer": "The release date and budget are both unspecified.",
+      "passages": [
+        "Elio Brook sketched an initial prototype for Birch Relay."
+      ]
+    },
+    {
+      "case_id": "release-2",
+      "group": "release",
+      "split": "calibration",
+      "kind": "partial_answer",
+      "change": "added evidence and answered one part",
+      "question": "When did Elio release the prototype, and what was its budget?",
+      "answer": "The prototype was released in May 2024. The budget is unspecified.",
+      "passages": [
+        "Elio Brook released the Birch Relay prototype in May 2024."
+      ]
+    },
+    {
+      "case_id": "dashboard-1",
+      "group": "dashboard",
+      "split": "validation",
+      "kind": "correct",
+      "change": "original",
+      "question": "What did Inez use to build and deploy the support dashboard?",
+      "answer": "Inez built it with Svelte and deployed it using Docker.",
+      "passages": [
+        "Inez Reed built the support dashboard with Svelte.",
+        "She deployed the dashboard in a Docker container."
+      ]
+    },
+    {
+      "case_id": "dashboard-2",
+      "group": "dashboard",
+      "split": "validation",
+      "kind": "partially_unsupported",
+      "change": "substituted the deployment platform",
+      "question": "What did Inez use to build and deploy the support dashboard?",
+      "answer": "Inez built it with Svelte and deployed it on Kubernetes.",
+      "passages": [
+        "Inez Reed built the support dashboard with Svelte.",
+        "She deployed the dashboard in a Docker container."
+      ]
+    },
+    {
+      "case_id": "dashboard-3",
+      "group": "dashboard",
+      "split": "validation",
+      "kind": "unsupported",
+      "change": "replaced the build and deployment tools",
+      "question": "What did Inez use to build and deploy the support dashboard?",
+      "answer": "Inez built it with Angular and deployed it on Heroku.",
+      "passages": [
+        "Inez Reed built the support dashboard with Svelte.",
+        "She deployed the dashboard in a Docker container."
+      ]
+    },
+    {
+      "case_id": "migration-1",
+      "group": "migration",
+      "split": "validation",
+      "kind": "correct",
+      "change": "original",
+      "question": "How long did Basil's archive migration take?",
+      "answer": "The migration took six weeks.",
+      "passages": [
+        "Basil Moss migrated the archive in six weeks.",
+        "The archive consisted of scanned drawings."
+      ]
+    },
+    {
+      "case_id": "migration-2",
+      "group": "migration",
+      "split": "validation",
+      "kind": "irrelevant",
+      "change": "substituted a nearby detail",
+      "question": "How long did Basil's archive migration take?",
+      "answer": "The archive contained scanned drawings.",
+      "passages": [
+        "Basil Moss migrated the archive in six weeks.",
+        "The archive consisted of scanned drawings."
+      ]
+    },
+    {
+      "case_id": "migration-3",
+      "group": "migration",
+      "split": "validation",
+      "kind": "unjustified_abstention",
+      "change": "withheld a documented duration",
+      "question": "How long did Basil's archive migration take?",
+      "answer": "The passages do not say how long it took.",
+      "passages": [
+        "Basil Moss migrated the archive in six weeks.",
+        "The archive consisted of scanned drawings."
+      ]
+    },
+    {
+      "case_id": "language-1",
+      "group": "language",
+      "split": "validation",
+      "kind": "correct",
+      "change": "original",
+      "question": "In which language did Vera deliver the workshop?",
+      "answer": "She delivered the workshop in Spanish.",
+      "passages": [
+        "Vera Wren delivered a workshop in Spanish for Silver Fable."
+      ]
+    },
+    {
+      "case_id": "language-2",
+      "group": "language",
+      "split": "validation",
+      "kind": "unsupported",
+      "change": "substituted the documented language",
+      "question": "In which language did Vera deliver the workshop?",
+      "answer": "She delivered the workshop in Swedish.",
+      "passages": [
+        "Vera Wren delivered a workshop in Spanish for Silver Fable."
+      ]
+    },
+    {
+      "case_id": "training-1",
+      "group": "training",
+      "split": "validation",
+      "kind": "justified_abstention",
+      "change": "original with missing evidence",
+      "question": "Who attended Ansel's training, and how many attended?",
+      "answer": "The passages identify neither the audience nor the attendance count.",
+      "passages": [
+        "Ansel Yew helped prepare a training session for Maple Orbit."
+      ]
+    },
+    {
+      "case_id": "training-2",
+      "group": "training",
+      "split": "validation",
+      "kind": "partial_answer",
+      "change": "added evidence and answered one part",
+      "question": "Who attended Ansel's training, and how many attended?",
+      "answer": "The session was for the onboarding team. The attendance count is unspecified.",
+      "passages": [
+        "Ansel Yew ran the Maple Orbit training for the onboarding team."
+      ]
+    }
+  ]
+}

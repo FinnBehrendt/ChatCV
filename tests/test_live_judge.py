@@ -79,7 +79,8 @@ def test_feedback_status_does_not_conflate_judge_error_and_quality(feedback, sta
     assert feedback_status(CRITERIA[0], feedback) == status
 
 
-def test_pilot_starts_filtered_scorers_and_stops_them_on_exit(monkeypatch):
+def test_pilot_starts_filtered_scorers_and_stops_them_on_exit(monkeypatch, tmp_path):
+    monkeypatch.setattr(live_pilot, "gettempdir", lambda: str(tmp_path))
     tracking_uri = "http://127.0.0.1:5002"
     original_uri = mlflow.get_tracking_uri()
     client = Mock()
@@ -92,7 +93,7 @@ def test_pilot_starts_filtered_scorers_and_stops_them_on_exit(monkeypatch):
     store = Mock()
     store.list_scorers.return_value = []
     store.upsert_online_scoring_config.side_effect = [
-        None,
+        scorers[0],
         RuntimeError("tracker unavailable"),
         None,
         None,

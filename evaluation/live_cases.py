@@ -6,7 +6,6 @@ import json
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
@@ -17,6 +16,8 @@ from mlflow.exceptions import MlflowException
 from mlflow.genai.scorers import Scorer
 
 from app.monitoring.mlflow import JUDGE_INPUT_SCHEMA, LIVE_EXPERIMENT
+from evaluation.datasets import content_hash
+from evaluation.live_evidence import exact_scorer_versions, read_dict
 from evaluation.live_export import (
     DEFAULT_FEEDBACK_GRACE,
     SCHEMA_VERSION,
@@ -29,53 +30,65 @@ from evaluation.live_export import (
     summarize,
 )
 from evaluation.live_judge import CRITERIA, DEFAULT_MODEL, RUBRIC_VERSION
-from evaluation.live_pilot import local_url, verified_definition
+from evaluation.live_pilot import (
+    DEFINITION_ARTIFACT,
+    REGULAR_RUN_KIND,
+    local_url,
+    verified_definition,
+)
 from evaluation.runtime import configure_environment
-
-DEFINITION_ARTIFACT = "live_judge_definition.json"
 
 
 def _definition_manifest(
     client: MlflowClient, experiment_id: str, run_id: str
 ) -> dict[str, Any]:
     run = client.get_run(run_id)
+    kinds = {"experimental-live-judge": "experimental", REGULAR_RUN_KIND: "regular"}
+    mode = kinds.get(run.data.tags.get("chatcv.kind", ""))
     if (
         run.info.experiment_id != experiment_id
         or run.info.status != "FINISHED"
-        or run.data.tags.get("chatcv.kind") != "experimental-live-judge"
+        or not mode
     ):
         raise ValueError(
             "Choose a finished judge definition run from the live experiment"
         )
-    with TemporaryDirectory(prefix="chatcv-judge-definition-") as directory:
-        path = client.download_artifacts(run_id, DEFINITION_ARTIFACT, directory)
-        manifest = json.loads(Path(path).read_text(encoding="utf-8"))
-
-    if not isinstance(manifest, dict):
-        raise TypeError("Invalid live judge definition")
+    manifest = read_dict(client, run_id, DEFINITION_ARTIFACT)
     definition = {
         key: value
         for key, value in manifest.items()
-        if key not in {"fingerprint", "gateway_endpoint", "scorer_versions"}
+        if key
+        not in {"fingerprint", "gateway_endpoint", "scorer_versions", "selection"}
     }
     fingerprint = hashlib.sha256(
         json.dumps(definition, sort_keys=True).encode("utf-8")
     ).hexdigest()
     versions = manifest.get("scorer_versions")
     if (
-        not isinstance(manifest.get("model"), str)
+        manifest.get("mode") != mode
+        or not isinstance(manifest.get("model"), str)
         or not isinstance(manifest.get("model_digest"), str)
         or manifest.get("input_schema") != JUDGE_INPUT_SCHEMA
         or manifest.get("rubric_version") != RUBRIC_VERSION
         or manifest.get("fingerprint") != fingerprint
         or not isinstance(versions, dict)
         or set(versions)
-        != {
-            f"experimental_{criterion.key}_{fingerprint[:16]}" for criterion in CRITERIA
-        }
-        or any(type(version) is not int or version < 1 for version in versions.values())
+        != {f"{mode}_{criterion.key}_{fingerprint[:16]}" for criterion in CRITERIA}
+        or not exact_scorer_versions(versions)
     ):
         raise ValueError("Unsupported or incomplete live judge definition")
+    if mode == "regular":
+        selection = manifest.get("selection")
+        if (
+            run.data.tags.get("chatcv.evidence_sha256") != content_hash(manifest)
+            or not isinstance(selection, dict)
+            or type(selection.get("start_ms")) is not int
+            or type(selection.get("end_ms")) is not int
+            or not 0 < selection["start_ms"] <= selection["end_ms"]
+        ):
+            raise ValueError(
+                "Regular scoring selection or activation window is invalid"
+            )
     return manifest
 
 
@@ -107,8 +120,16 @@ def export_live_cases(
     if experiment is None:
         raise ValueError("The live monitoring experiment does not exist")
     manifest = _definition_manifest(client, experiment.experiment_id, run_id)
+    traces = live_traces(client, experiment.experiment_id)
+    if manifest["mode"] == "regular":
+        selection = manifest["selection"]
+        traces = (
+            trace
+            for trace in traces
+            if selection["start_ms"] <= trace.info.request_time < selection["end_ms"]
+        )
     cases, metrics = collect_export(
-        live_traces(client, experiment.experiment_id),
+        traces,
         manifest,
         run_id=run_id,
         as_of=as_of,

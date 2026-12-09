@@ -238,6 +238,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         "judge_model_digest": DEFINITION.model_digest,
         "judge_rubric_version": "live-rag-v1",
         "judge_definition_run_id": RUN_ID,
+        "judge_mode": "experimental",
     }
     assert original[old_id]["versions"]["judge_input_schema"] is None
     original_support = original[first_id]["original_judge"]["source_support"]
@@ -449,3 +450,61 @@ def test_replay_rejects_an_unsupported_export_version(tmp_path, monkeypatch):
     source.write_text(json.dumps(record) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid live case on line 1"):
         live_cases.load_cases(source)
+
+
+def test_regular_export_uses_approved_window_and_separate_results(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    from evaluation.datasets import content_hash
+
+    definition = replace(DEFINITION, mode="regular")
+    criterion = CRITERIA[0]
+    regular_feedback = Feedback(
+        name=definition.scorer_name(criterion),
+        value="supported",
+        rationale="Regular [P1].",
+        metadata={AssessmentMetadataKey.SCORER_VERSION: "1"},
+    )
+    experimental_feedback = _feedback(0, value="unsupported", rationale="Experimental.")
+    during, request_id = _trace(assessments=(experimental_feedback, regular_feedback))
+    before, _ = _trace(age=601, assessments=(regular_feedback,))
+    after, _ = _trace(age=400, assessments=(regular_feedback,))
+    manifest = {
+        **definition.manifest(),
+        "fingerprint": definition.fingerprint,
+        "gateway_endpoint": "source",
+        "scorer_versions": {definition.scorer_name(c): 1 for c in CRITERIA},
+        "selection": {
+            "approval_run_id": "a" * 32,
+            "validation_run_id": "b" * 32,
+            "report_sha256": "c" * 64,
+            "dataset": {"version": "live-synthetic-v1"},
+            "start_ms": during.info.request_time,
+            "end_ms": after.info.request_time,
+        },
+    }
+    client, _ = _fake_tracker(
+        tmp_path, monkeypatch, [PagedList([before, during, after], None)]
+    )
+    (tmp_path / "live_judge_definition.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    client.get_run.return_value.data.tags = {
+        "chatcv.kind": "regular-live-judge",
+        "chatcv.evidence_sha256": content_hash(manifest),
+    }
+    output = tmp_path / "regular"
+    live_cases.export_live_cases(SOURCE, RUN_ID, output, as_of=NOW)
+    records = _records(output)
+    assert list(records) == [request_id]
+    assert records[request_id]["versions"]["judge_mode"] == "regular"
+    assert (
+        records[request_id]["original_judge"]["source_support"]["value"] == "supported"
+    )
+    history = records[request_id]["original_assessments"]["source_support"]
+    assert {item["scorer_mode"] for item in history} == {"regular", "experimental"}
+    metrics = _metrics(output)
+    assert metrics["judge_definition"]["selection"]["approval_run_id"] == "a" * 32
+    assert metrics["population"]["observed_selected"] == 1

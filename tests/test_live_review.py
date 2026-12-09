@@ -1,0 +1,243 @@
+"""Blind review and manual activation with isolated MLflow and simulated ratings."""
+
+from collections import Counter, defaultdict
+from dataclasses import replace
+from unittest.mock import Mock, patch
+
+import mlflow
+import pytest
+from mlflow import MlflowClient
+from mlflow.entities import AssessmentSource, AssessmentSourceType, Feedback
+from mlflow.entities.gateway_endpoint import (
+    GatewayEndpointModelConfig,
+    GatewayModelLinkageType,
+)
+from mlflow.genai.label_schemas import list_label_schemas
+from mlflow.genai.review_queues import (
+    get_review_queue,
+    list_review_queue_items,
+    set_review_queue_item_status,
+)
+from mlflow.genai.scorers.registry import MlflowTrackingStore
+from mlflow.tracking._tracking_service.utils import _get_store
+
+from app.monitoring.mlflow import LIVE_EXPERIMENT
+from evaluation import live_pilot, live_regular, live_review
+from evaluation.live_evidence import read_dict, tracking_uri
+from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
+from evaluation.live_pilot import DEFINITION_ARTIFACT
+from evaluation.traces import root_span
+
+DEFINITION = LiveJudgeDefinition("fixture-judge:1", "a" * 64)
+ENDPOINT = "fixture-endpoint"
+REVIEWER = "test-fixture"
+
+
+@pytest.fixture
+def tracker(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(live_pilot, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setenv("MLFLOW_ENABLE_ASYNC_TRACE_LOGGING", "false")
+    uri = f"sqlite:///{tmp_path / 'fixture.db'}"
+    with tracking_uri(uri):
+        client = MlflowClient(tracking_uri=uri)
+        experiment_id = client.create_experiment(LIVE_EXPERIMENT)
+        backend = _get_store(uri)
+        connection = backend.create_gateway_secret(
+            "fixture-connection", {"api_key": "fixture-placeholder"}, provider="ollama"
+        )
+        model = backend.create_gateway_model_definition(
+            "fixture-model", connection.secret_id, "ollama", DEFINITION.model
+        )
+        backend.create_gateway_endpoint(
+            ENDPOINT,
+            [
+                GatewayEndpointModelConfig(
+                    model.model_definition_id, GatewayModelLinkageType.PRIMARY
+                )
+            ],
+            usage_tracking=False,
+        )
+        yield client, uri, experiment_id
+
+
+@pytest.fixture
+def synthetic_judge(monkeypatch):
+    judge_class = type(DEFINITION.scorers(f"gateway:/{ENDPOINT}")[0])
+    calls = []
+
+    def fixture_score(self, *, inputs, outputs):
+        assert set(inputs) == {"question"}
+        assert set(outputs) == {"answer", "evidence"}
+        calls.append(self.name)
+        criterion = next(c for c in CRITERIA if f"_{c.key}_" in self.name)
+        return Feedback(
+            name=self.name, value=criterion.labels[-1], rationale="Fixture [P1]."
+        )
+
+    monkeypatch.setattr(judge_class, "__call__", fixture_score)
+    monkeypatch.setattr(live_review, "verified_definition", lambda *_: DEFINITION)
+    return calls
+
+
+def _fill_reviews(queue_id):
+    for item in list_review_queue_items(queue_id):
+        for criterion in CRITERIA:
+            mlflow.log_feedback(
+                trace_id=item.item_id,
+                name=criterion.key,
+                value=criterion.labels[0],
+                source=AssessmentSource(
+                    source_type=AssessmentSourceType.HUMAN, source_id=REVIEWER
+                ),
+                rationale="Simulated review fixture.",
+            )
+        set_review_queue_item_status(
+            queue_id, item_id=item.item_id, status="complete", completed_by=REVIEWER
+        )
+
+
+def test_synthetic_dataset_counts_and_grouped_holdout():
+    dataset = live_review.load_dataset()
+    assert len({case.case_id for case in dataset.cases}) == 20
+    assert Counter(case.kind for case in dataset.cases) == {
+        "correct": 5,
+        "partially_unsupported": 3,
+        "unsupported": 3,
+        "irrelevant": 3,
+        "justified_abstention": 2,
+        "unjustified_abstention": 2,
+        "partial_answer": 2,
+    }
+    assert Counter(case.split for case in dataset.cases) == {
+        "calibration": 10,
+        "validation": 10,
+    }
+    splits = defaultdict(set)
+    for case in dataset.cases:
+        assert case.change
+        splits[case.question].add(case.split)
+    assert all(len(group_splits) == 1 for group_splits in splits.values())
+
+
+def test_blind_validation_manual_approval_and_exact_regular_activation(
+    tracker, synthetic_judge, monkeypatch
+):
+    client, uri, experiment_id = tracker
+    store = MlflowTrackingStore(uri)
+    review_run, queue_id = live_review.create_blind_review(client, "validation")
+    review_experiment = client.get_run(review_run).info.experiment_id
+    items = list_review_queue_items(queue_id)
+    assert len(items) == 10
+    assert not store.list_scorers(review_experiment)
+    schemas = get_review_queue(queue_id).schema_ids
+    assert {
+        schema.name
+        for schema in list_label_schemas(review_experiment)
+        if schema.schema_id in schemas
+    } == {criterion.key for criterion in CRITERIA}
+    for item in items:
+        trace = client.get_trace(item.item_id, display=False)
+        root = root_span(trace)
+        assert trace.info.experiment_id != experiment_id
+        assert set(root.inputs) == {"question"}
+        assert set(root.outputs) == {"answer", "evidence"}
+        assert all(
+            set(passage) == {"position", "text"} for passage in root.outputs["evidence"]
+        )
+        assert not trace.info.assessments
+    with pytest.raises(ValueError, match="Complete each blind review"):
+        live_review.evaluate_review(client, uri, review_run, ENDPOINT, DEFINITION.model)
+    assert not synthetic_judge
+
+    _fill_reviews(queue_id)
+    validation_id, digest, report = live_review.evaluate_review(
+        client, uri, review_run, ENDPOINT, DEFINITION.model
+    )
+    assert len(synthetic_judge) == 30
+    assert report["case_count"] == 10
+    assert report["judge"]["model_digest"] == DEFINITION.model_digest
+    assert report["judge"]["scorer_versions"] == {
+        name: 1 for name in set(synthetic_judge)
+    }
+    assert all(name.startswith("regular_") for name in synthetic_judge)
+    for counts in report["criteria"].values():
+        assert counts["paired_coverage"]["rate"] == 1
+        assert counts["agreement"]["rate"] == 0
+        assert len(counts["disagreements"]) == 10
+    for item in items:
+        assessments = client.get_trace(item.item_id, display=False).info.assessments
+        assert all(
+            a.source.source_type == AssessmentSourceType.HUMAN for a in assessments
+        )
+
+    regular_store = Mock(wraps=store)
+    monkeypatch.setattr(live_regular, "MlflowTrackingStore", lambda _: regular_store)
+    monkeypatch.setattr(live_regular, "verified_definition", lambda *_: DEFINITION)
+    monkeypatch.setattr(live_regular, "local_url", Mock())
+    with pytest.raises(ValueError, match="manual-approval"):
+        live_regular.activate_regular(uri, validation_id, 1)
+    regular_store.upsert_online_scoring_config.assert_not_called()
+    with pytest.raises(ValueError, match="report and hash"):
+        live_review.approve_review(client, uri, validation_id, "0" * 64, REVIEWER)
+    approval_id = live_review.approve_review(
+        client, uri, validation_id, digest, REVIEWER
+    )
+    approval = live_review.load_approval(client, approval_id)
+    assert approval["validation_run_id"] == validation_id
+    assert approval["dataset"] == report["dataset"]
+
+    monkeypatch.setattr(
+        live_regular,
+        "verified_definition",
+        lambda *_: replace(DEFINITION, model_digest="b" * 64),
+    )
+    with pytest.raises(ValueError, match="configuration differs"):
+        live_regular.activate_regular(uri, approval_id, 1)
+    regular_store.upsert_online_scoring_config.assert_not_called()
+    monkeypatch.setattr(live_regular, "verified_definition", lambda *_: DEFINITION)
+    with patch.object(
+        live_review,
+        "CRITERIA",
+        (replace(CRITERIA[0], rubric="Changed prompt"), *CRITERIA[1:]),
+    ), pytest.raises(ValueError, match="dataset and rubric"):
+        live_regular.activate_regular(uri, approval_id, 1)
+    regular_store.upsert_online_scoring_config.assert_not_called()
+
+    ticks = iter([0, 0, 1])
+    monkeypatch.setattr(live_regular, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(live_regular, "sleep", Mock())
+    regular_id = live_regular.activate_regular(uri, approval_id, 1)
+    assert [
+        call.kwargs["sample_rate"]
+        for call in regular_store.upsert_online_scoring_config.call_args_list
+    ] == [1, 1, 1, 0, 0, 0]
+    assert all(scorer.sample_rate == 0 for scorer in store.list_scorers(experiment_id))
+    manifest = read_dict(client, regular_id, DEFINITION_ARTIFACT)
+    assert manifest["selection"]["approval_run_id"] == approval_id
+    assert manifest["mode"] == "regular"
+
+    changed = replace(DEFINITION, mode="regular").scorers(f"gateway:/{ENDPOINT}")[0]
+    store.register_scorer(experiment_id, changed)
+    if changed.scorer_version == 1:
+        # MLflow can deduplicate identical registrations. Replace the serialized scorer.
+        changed.instructions += "\nChanged after validation."
+        store.register_scorer(experiment_id, changed)
+    with pytest.raises(
+        ValueError, match="scorer definition differs|scorer versions differ"
+    ):
+        live_regular.activate_regular(uri, approval_id, 1)
+
+
+def test_calibration_report_cannot_be_approved(tracker, synthetic_judge):
+    client, uri, experiment_id = tracker
+    review_id, queue_id = live_review.create_blind_review(client, "calibration")
+    _fill_reviews(queue_id)
+    run_id, digest, report = live_review.evaluate_review(
+        client, uri, review_id, ENDPOINT, DEFINITION.model
+    )
+    assert report["split"] == "calibration"
+    assert all(name.startswith("experimental_") for name in synthetic_judge)
+    assert not MlflowTrackingStore(uri).list_scorers(experiment_id)
+    with pytest.raises(ValueError, match="held-out validation report"):
+        live_review.approve_review(client, uri, run_id, digest, REVIEWER)

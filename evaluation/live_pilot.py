@@ -1,10 +1,14 @@
 """Run a time-limited, explicitly experimental MLflow live evaluation."""
 
 import argparse
+import fcntl
+import os
 import re
 import signal
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
+from pathlib import Path
+from tempfile import gettempdir
 from time import sleep
 
 import httpx
@@ -18,7 +22,9 @@ from mlflow.utils.rest_utils import MlflowHostCreds
 from app.monitoring.mlflow import LIVE_EXPERIMENT
 from evaluation.live_judge import DEFAULT_MODEL, TRACE_FILTER, LiveJudgeDefinition
 
-_PILOT_SCORER_PREFIX = "experimental_"
+DEFINITION_ARTIFACT = "live_judge_definition.json"
+REGULAR_RUN_KIND = "regular-live-judge"
+SCORER_PREFIXES = ("experimental_", "regular_")
 _DEFAULT_OLLAMA_URI = "http://localhost:11434"
 
 
@@ -75,10 +81,75 @@ def verified_definition(
         if entry["name"] == model_name and re.fullmatch(
             r"[a-f0-9]{64}", entry["digest"]
         ):
-            return LiveJudgeDefinition(model_name, entry["digest"])
+            return LiveJudgeDefinition(
+                model_name, entry["digest"], gateway_endpoint_id=endpoint.endpoint_id
+            )
     raise ValueError(
         "Install the selected model beforehand and use its exact Ollama name"
     )
+
+
+def live_experiment_id(client: MlflowClient) -> str:
+    experiment = client.get_experiment_by_name(LIVE_EXPERIMENT)
+    if experiment is None or experiment.lifecycle_stage != "active":
+        raise ValueError("Create the dedicated live monitoring experiment first")
+    return experiment.experiment_id
+
+
+@contextmanager
+def exclusive_scoring(store: MlflowTrackingStore, experiment_id: str) -> Iterator[None]:
+    # The supported operator commands run locally. Serialize their check and start.
+    lock_path = Path(gettempdir()) / f"chatcv-live-scoring-{os.getuid()}.lock"
+    with lock_path.open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Another local live scoring command is active") from error
+        if any(
+            scorer.sample_rate
+            for scorer in store.list_scorers(experiment_id)
+            if scorer.name.startswith(SCORER_PREFIXES)
+        ):
+            raise ValueError(
+                "Stop the active ChatCV scorers before starting another selection"
+            )
+        yield
+
+
+@contextmanager
+def online_scorers(
+    store: MlflowTrackingStore,
+    experiment_id: str,
+    scorers: Sequence[Scorer],
+    filter_string: str,
+) -> Iterator[None]:
+    started: list[Scorer] = []
+    try:
+        for scorer in scorers:
+            started.append(scorer)
+            active = store.upsert_online_scoring_config(
+                scorer=scorer,
+                experiment_id=experiment_id,
+                sample_rate=1.0,
+                filter_string=filter_string,
+            )
+            if active.scorer_version != scorer.scorer_version:
+                raise ValueError("Registered scorer version changed during activation")
+        yield
+    finally:
+        stop_errors = []
+        for scorer in started:
+            try:
+                store.upsert_online_scoring_config(
+                    scorer=scorer, experiment_id=experiment_id, sample_rate=0.0
+                )
+            except Exception as error:  # noqa: BLE001
+                error.add_note(
+                    f"Could not stop {scorer.name}. Disable it in the MLflow experiment."
+                )
+                stop_errors.append(error)
+        if stop_errors:
+            raise ExceptionGroup("Live scoring cleanup failed", stop_errors)
 
 
 @contextmanager
@@ -88,24 +159,12 @@ def experimental_scoring(
     """Activate the three native scorers for one explicitly scoped pilot."""
     definition = verified_definition(tracking_uri, endpoint_name, model_name)
     client = MlflowClient(tracking_uri=tracking_uri)
-    scorer_store = MlflowTrackingStore(tracking_uri)
-    started: list[Scorer] = []
-    try:
-        experiment = client.get_experiment_by_name(LIVE_EXPERIMENT)
-        if experiment is None or experiment.lifecycle_stage != "active":
-            raise ValueError("Create the dedicated live monitoring experiment first")
-        experiment_id = experiment.experiment_id
-        existing = scorer_store.list_scorers(experiment_id)
-        if any(
-            s.sample_rate for s in existing if s.name.startswith(_PILOT_SCORER_PREFIX)
-        ):
-            raise ValueError(
-                "Stop the active experimental scorers before starting another pilot"
-            )
-
+    store = MlflowTrackingStore(tracking_uri)
+    experiment_id = live_experiment_id(client)
+    with exclusive_scoring(store, experiment_id):
         scorers = definition.scorers(f"gateway:/{endpoint_name}")
         for scorer in scorers:
-            scorer_store.register_scorer(experiment_id, scorer)
+            store.register_scorer(experiment_id, scorer)
         run_id = client.create_run(
             experiment_id,
             run_name="Experimental live judge definition",
@@ -120,37 +179,15 @@ def experimental_scoring(
                     "gateway_endpoint": endpoint_name,
                     "scorer_versions": {s.name: s.scorer_version for s in scorers},
                 },
-                "live_judge_definition.json",
+                DEFINITION_ARTIFACT,
             )
             client.set_terminated(run_id)
         except Exception:
             client.set_terminated(run_id, status="FAILED")
             raise
 
-        for scorer in scorers:
-            started.append(scorer)
-            scorer_store.upsert_online_scoring_config(
-                scorer=scorer,
-                experiment_id=experiment_id,
-                sample_rate=1.0,
-                filter_string=TRACE_FILTER,
-            )
-        yield run_id
-    finally:
-        stop_errors = []
-        for scorer in started:
-            try:
-                scorer_store.upsert_online_scoring_config(
-                    scorer=scorer, experiment_id=experiment_id, sample_rate=0.0
-                )
-            except Exception as error:  # noqa: BLE001
-                # A stop failure must still allow the remaining stops.
-                error.add_note(
-                    f"Could not stop {scorer.name}. Disable it in the MLflow experiment."
-                )
-                stop_errors.append(error)
-        if stop_errors:
-            raise ExceptionGroup("Experimental scoring cleanup failed", stop_errors)
+        with online_scorers(store, experiment_id, scorers, TRACE_FILTER):
+            yield run_id
 
 
 def _terminate(_signum: int, _frame: object) -> None:

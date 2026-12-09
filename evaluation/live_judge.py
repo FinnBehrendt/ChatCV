@@ -13,6 +13,8 @@ from mlflow.genai.scorers import Scorer
 from app.monitoring.mlflow import JUDGE_INPUT_SCHEMA, JUDGE_INPUT_TAG
 
 RUBRIC_VERSION = "live-rag-v1"
+LIVE_TASK = "chatcv-live-rag"
+REGULAR_SCORER_CONTRACT = "native-live-feedback-v1"
 DEFAULT_MODEL = "gpt-oss:20b"
 TRACE_FILTER = (
     "tags.`chatcv.selected` = 'true' AND tags.`chatcv.outcome` = 'completed' AND "
@@ -80,13 +82,16 @@ class LiveJudgeDefinition:
     model: str
     model_digest: str
 
+    mode: Literal["experimental", "regular"] = "experimental"
+    gateway_endpoint_id: str | None = None
+
     @property
     def inference_params(self) -> dict[str, Any]:
         return {"temperature": 0.0, "max_tokens": 2048}
 
     def manifest(self) -> dict[str, Any]:
-        return {
-            "mode": "experimental",
+        manifest = {
+            "mode": self.mode,
             "rubric_version": RUBRIC_VERSION,
             "input_schema": JUDGE_INPUT_SCHEMA,
             "trace_filter": TRACE_FILTER,
@@ -106,6 +111,15 @@ class LiveJudgeDefinition:
             },
         }
 
+        # Keep existing experimental definition fingerprints readable.
+        if self.mode == "regular":
+            manifest.update(
+                task=LIVE_TASK,
+                scorer_contract=REGULAR_SCORER_CONTRACT,
+                gateway_endpoint_id=self.gateway_endpoint_id,
+            )
+        return manifest
+
     @property
     def fingerprint(self) -> str:
         return hashlib.sha256(
@@ -113,7 +127,7 @@ class LiveJudgeDefinition:
         ).hexdigest()
 
     def scorer_name(self, criterion: Criterion) -> str:
-        return f"experimental_{criterion.key}_{self.fingerprint[:16]}"
+        return f"{self.mode}_{criterion.key}_{self.fingerprint[:16]}"
 
     def scorers(self, model_uri: str) -> list[Scorer]:
         """Build the same typed judges for an online gateway or offline replay."""

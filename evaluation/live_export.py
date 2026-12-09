@@ -59,6 +59,7 @@ class OriginalAssessment(Judgment):
     updated_at_ms: int | None
     scorer_name: str | None
     scorer_version: str | None
+    scorer_mode: Literal["experimental", "regular"] | None = None
 
 
 class CaseVersion(BaseModel):
@@ -71,6 +72,7 @@ class CaseVersion(BaseModel):
     judge_model_digest: str
     judge_rubric_version: str
     judge_definition_run_id: str
+    judge_mode: Literal["experimental", "regular"] = "experimental"
 
 
 class LiveCase(BaseModel):
@@ -142,10 +144,10 @@ def summarize(judgments: list[dict[str, Judgment]], *, scope: str) -> dict[str, 
         )
         per_criterion[criterion.key] = {
             "statuses": {status: statuses[status] for status in STATUSES},
-            "coverage": _ratio(statuses["valid"], total, scope),
+            "coverage": ratio(statuses["valid"], total, scope),
             "categories": {label: labels[label] for label in criterion.labels},
             "quality_distribution": {
-                label: _ratio(labels[label], applicable, "applicable_valid_judgments")
+                label: ratio(labels[label], applicable, "applicable_valid_judgments")
                 for label in criterion.labels
                 if label not in NON_APPLICABLE
             },
@@ -153,7 +155,7 @@ def summarize(judgments: list[dict[str, Judgment]], *, scope: str) -> dict[str, 
     return per_criterion
 
 
-def _ratio(count: int, total: int, scope: str) -> dict[str, Any]:
+def ratio(count: int, total: int, scope: str) -> dict[str, Any]:
     result = {"numerator": count, "denominator": total, "scope": scope}
     if total:
         return {**result, "rate": count / total}
@@ -169,7 +171,7 @@ def _assessments(
     primary = {}
     originals = {}
     for criterion in CRITERIA:
-        prefix = f"experimental_{criterion.key}_"
+        prefix = f"{manifest['mode']}_{criterion.key}_"
         expected_name = prefix + manifest["fingerprint"][:16]
         expected_version = str(manifest["scorer_versions"][expected_name])
         history = []
@@ -181,20 +183,25 @@ def _assessments(
                 AssessmentMetadataKey.SCORER_NAME, assessment.name
             )
             scorer_version = metadata.get(AssessmentMetadataKey.SCORER_VERSION)
-            matches_namespace = re.fullmatch(rf"{prefix}[a-f0-9]{{16}}", scorer_name)
+            namespace = re.fullmatch(
+                rf"(experimental|regular)_{criterion.key}_[a-f0-9]{{16}}", scorer_name
+            )
             kind: AssessmentKind
-            if human and (assessment.name == criterion.key or matches_namespace):
+            if human and (assessment.name == criterion.key or namespace):
                 if isinstance(assessment, Expectation):
                     kind = "human_expectation"
                 elif isinstance(assessment, Feedback):
                     kind = "human_feedback"
                 else:
                     continue
-            elif matches_namespace and isinstance(assessment, Feedback) and not human:
+            elif namespace and isinstance(assessment, Feedback) and not human:
                 kind = "judge_feedback"
             else:
                 continue
             judgment = make_judgment(criterion, assessment, available)
+            mode: Literal["experimental", "regular"] | None = None
+            if namespace and kind == "judge_feedback":
+                mode = "regular" if namespace[1] == "regular" else "experimental"
             original = OriginalAssessment(
                 **judgment.model_dump(),
                 kind=kind,
@@ -205,6 +212,7 @@ def _assessments(
                 updated_at_ms=assessment.last_update_time_ms,
                 scorer_name=scorer_name if kind == "judge_feedback" else None,
                 scorer_version=scorer_version,
+                scorer_mode=mode,
             )
             history.append(original)
             if (
@@ -284,6 +292,7 @@ def _case_fields(trace: Trace, manifest: dict[str, Any], run_id: str) -> dict[st
             judge_model_digest=manifest["model_digest"],
             judge_rubric_version=manifest["rubric_version"],
             judge_definition_run_id=run_id,
+            judge_mode=manifest["mode"],
         ),
     }
 
@@ -377,7 +386,7 @@ def collect_export(
             "total_selected": None,
             "outcomes": dict(outcomes),
             "selection_reasons": dict(selections),
-            "selection_rate": _ratio(selected, eligible, "observed_eligible"),
+            "selection_rate": ratio(selected, eligible, "observed_eligible"),
         },
         "trace_losses": {
             "observed_selected_without_exportable_case": selected - len(cases),
