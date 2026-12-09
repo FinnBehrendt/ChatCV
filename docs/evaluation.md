@@ -5,6 +5,8 @@ The demo benchmark uses a [synthetic CV](../data/CV_Demo.pdf) and
 A reference lists what a good answer should contain. Each benchmark run saves
 the answer and passages that ChatCV actually produced. Human and judge feedback
 evaluate those saved outputs. MLflow stores the datasets, runs, traces and reviews.
+For live chat traces and asynchronous scoring, see the
+[local monitoring pilot](live-monitoring.md).
 
 ## 1. Start Ollama and MLflow
 
