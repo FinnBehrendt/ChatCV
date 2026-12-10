@@ -9,7 +9,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import gettempdir
-from time import sleep
+from time import sleep, time_ns
 
 import httpx
 from mlflow import MlflowClient
@@ -20,6 +20,7 @@ from mlflow.store.tracking.rest_store import RestStore
 from mlflow.utils.rest_utils import MlflowHostCreds
 
 from app.monitoring.mlflow import LIVE_EXPERIMENT
+from evaluation.live_evidence import evidence_run, log_evidence
 from evaluation.live_judge import DEFAULT_MODEL, TRACE_FILTER, LiveJudgeDefinition
 
 DEFINITION_ARTIFACT = "live_judge_definition.json"
@@ -165,33 +166,37 @@ def experimental_scoring(
         scorers = definition.scorers(f"gateway:/{endpoint_name}")
         for scorer in scorers:
             store.register_scorer(experiment_id, scorer)
-        run_id = client.create_run(
-            experiment_id,
-            run_name="Experimental live judge definition",
-            tags={"chatcv.kind": "experimental-live-judge"},
-        ).info.run_id
-        try:
-            client.log_dict(
+        with evidence_run(client, experiment_id, "experimental-live-judge") as run_id:
+            start_ms = time_ns() // 1_000_000
+            with online_scorers(
+                store,
+                experiment_id,
+                scorers,
+                f"{TRACE_FILTER} AND timestamp_ms >= {start_ms}",
+            ):
+                try:
+                    yield run_id
+                except KeyboardInterrupt:
+                    pass
+            log_evidence(
+                client,
                 run_id,
+                DEFINITION_ARTIFACT,
                 {
                     **definition.manifest(),
                     "fingerprint": definition.fingerprint,
                     "gateway_endpoint": endpoint_name,
                     "scorer_versions": {s.name: s.scorer_version for s in scorers},
+                    "selection": {
+                        "start_ms": start_ms,
+                        "end_ms": time_ns() // 1_000_000,
+                    },
                 },
-                DEFINITION_ARTIFACT,
             )
-            client.set_terminated(run_id)
-        except Exception:
-            client.set_terminated(run_id, status="FAILED")
-            raise
-
-        with online_scorers(store, experiment_id, scorers, TRACE_FILTER):
-            yield run_id
 
 
 def _terminate(_signum: int, _frame: object) -> None:
-    raise SystemExit(143)
+    raise KeyboardInterrupt
 
 
 def main() -> None:

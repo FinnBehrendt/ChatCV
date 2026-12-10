@@ -82,7 +82,8 @@ connection. Use one primary model `gpt-oss:20b`, no fallback and usage
 tracking off. The local Ollama base uses port 11434 and the `/v1` path. A
 placeholder API key such as `ollama` is sufficient for the local connection.
 Use the endpoint's name below. The operator command verifies the installed
-model digest at activation.
+model digest at activation. Keep the dedicated gateway and Ollama model tag
+unchanged while any evaluation command is running.
 
 ```sh
 tracker=http://127.0.0.1:5002
@@ -152,14 +153,28 @@ pixi run --locked python -m evaluation.live_regular --tracking-uri "$tracker" \
 
 Trace export runs independently of scoring. Regular scoring requires both
 approval and explicit selection. Keep the gateway and Ollama model tag
-unchanged during a run. Regular scoring rechecks them periodically. After it
-stops, use its definition run ID with the export command. The metrics cover
-that activation window and the JSONL identifies the scoring mode.
+unchanged during a run. Regular scoring owns each model call in the local process and checks the gateway
+and digest before and after each call. A detected change fails the run without
+publishing that call's judgment. It does not schedule MLflow online jobs.
+`--seconds` sets the request selection window; polling continues for ten minutes
+past that window to receive delayed trace exports, without admitting newer
+requests. In-flight model calls finish before the process exits. Keep the process
+running through this drain. Ctrl+C during polling closes the window early and drains it; a
+second Ctrl+C or an interrupt during inference aborts the run. A failed/aborted run cannot be used as a finished
+regular definition export.
+
+This execution contract requires fresh validation and manual approval; approvals
+for the previous native online execution contract cannot activate it. After the
+command stops, use its definition run ID with the export command. Both scoring
+modes export only their recorded selection windows. Older experimental runs
+without a recorded window are rejected; start a fresh run rather than assigning
+them an inferred population. The JSONL identifies the scoring mode.
 
 ## Stop and retain pilot data
 
-Stop the scorer command with Ctrl+C and confirm that the three MLflow scorers
-are disabled. Disable them in MLflow if the command exited uncleanly.
+Stop experimental scoring with Ctrl+C and confirm that its three MLflow scorers
+are disabled. Let regular scoring finish its drain, or use Ctrl+C to close its
+selection window early. Disable them in MLflow if the command exited uncleanly.
 Already scheduled assessments can finish. Restart ChatCV with
 `MONITORING_DESTINATION=off` to stop trace export. Stop the local tracker and
 review its state directory, artifacts, exported bundles and logs for manual

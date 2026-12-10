@@ -2,15 +2,21 @@
 
 import argparse
 import signal
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from time import monotonic, sleep, time_ns
 
 import httpx
+import mlflow
 from mlflow import MlflowClient
+from mlflow.entities import AssessmentSource, AssessmentSourceType, Feedback, Trace
 from mlflow.exceptions import MlflowException
+from mlflow.genai.scorers import Scorer
 from mlflow.genai.scorers.registry import MlflowTrackingStore
+from mlflow.tracing.constant import AssessmentMetadataKey
 
 from evaluation.live_evidence import evidence_run, log_evidence, tracking_uri
+from evaluation.live_export import DEFAULT_FEEDBACK_GRACE
 from evaluation.live_judge import TRACE_FILTER, LiveJudgeDefinition
 from evaluation.live_pilot import (
     DEFINITION_ARTIFACT,
@@ -18,15 +24,114 @@ from evaluation.live_pilot import (
     exclusive_scoring,
     live_experiment_id,
     local_url,
-    online_scorers,
     verified_definition,
 )
 from evaluation.live_review import approved_scorers, load_approval
 from evaluation.runtime import configure_environment
+from evaluation.traces import root_span
+
+
+def score_trace(
+    trace: Trace,
+    scorers: Sequence[Scorer],
+    definition: LiveJudgeDefinition,
+    current_definition: Callable[[], LiveJudgeDefinition],
+) -> None:
+    """Finish each inference locally; publish nothing if its identity changed."""
+    root = root_span(trace)
+    inputs = {"question": root.inputs["question"]}
+    outputs = {
+        "answer": root.outputs["answer"],
+        "evidence": [
+            {"position": passage["position"], "text": passage["text"]}
+            for passage in root.outputs["evidence"]
+        ],
+    }
+    for scorer in scorers:
+        if current_definition() != definition:
+            raise ValueError("Gateway model changed before scoring")
+        with mlflow.tracing.context(enabled=False):
+            try:
+                feedback = scorer(inputs=inputs, outputs=outputs)
+            except Exception:  # noqa: BLE001
+                feedback = Feedback(
+                    name=scorer.name, error=RuntimeError("Judge call failed")
+                )
+        if current_definition() != definition:
+            raise ValueError("Gateway model changed while scoring")
+        if not isinstance(feedback, Feedback):
+            feedback = Feedback(
+                name=scorer.name, error=RuntimeError("Invalid judge response")
+            )
+        mlflow.log_feedback(
+            trace_id=trace.info.trace_id,
+            name=scorer.name,
+            value=feedback.value,
+            rationale=feedback.rationale,
+            error=feedback.error,
+            source=AssessmentSource(
+                source_type=AssessmentSourceType.LLM_JUDGE, source_id=scorer.name
+            ),
+            metadata={
+                AssessmentMetadataKey.SCORER_NAME: scorer.name,
+                AssessmentMetadataKey.SCORER_VERSION: str(scorer.scorer_version),
+            },
+        )
+
+
+def score_window(
+    client: MlflowClient,
+    experiment_id: str,
+    scorers: Sequence[Scorer],
+    definition: LiveJudgeDefinition,
+    current_definition: Callable[[], LiveJudgeDefinition],
+    start_ms: int,
+    seconds: int,
+    *,
+    drain_seconds: float = DEFAULT_FEEDBACK_GRACE.total_seconds(),
+) -> int:
+    """Poll a closed start-time window, including traces exported during its drain.
+
+    No native online jobs are scheduled: returning means all our model calls ended.
+    Missing exports after the bounded drain remain visible in coverage/loss counts.
+    """
+    end_ms = start_ms + 1000 * seconds
+    deadline = monotonic() + seconds + drain_seconds
+    seen: set[str] = set()
+    interrupted = False
+    while True:
+        token = None
+        while True:
+            page = client.search_traces(
+                experiment_ids=[experiment_id],
+                filter_string=f"{TRACE_FILTER} AND timestamp_ms >= {start_ms} AND timestamp_ms < {end_ms}",
+                max_results=100,
+                page_token=token,
+            )
+            for trace in page:
+                if trace.info.trace_id not in seen:
+                    score_trace(trace, scorers, definition, current_definition)
+                    seen.add(trace.info.trace_id)
+            if not page.token:
+                break
+            token = page.token
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return end_ms
+        try:
+            sleep(min(5, remaining))
+        except KeyboardInterrupt:
+            # Close admission early but still drain the selected window. A second
+            # interrupt aborts the run (and cannot leave server-side jobs behind).
+            if interrupted:
+                raise
+            interrupted = True
+            end_ms = min(end_ms, time_ns() // 1_000_000)
+            deadline = monotonic() + drain_seconds
 
 
 def activate_regular(uri: str, approval_run_id: str, seconds: int) -> str:
-    """Check exact evidence and keep only its registered scorers active."""
+    """Check exact evidence and run the verified scorer snapshots locally."""
     local_url(uri)
     if seconds <= 0:
         raise ValueError("Duration must be positive")
@@ -57,36 +162,19 @@ def activate_regular(uri: str, approval_run_id: str, seconds: int) -> str:
                     "report_sha256": approval["report_sha256"],
                     "start_ms": start_ms,
                 }
-                planned_end_ms = start_ms + 1000 * seconds
-                trace_filter = (
-                    f"{TRACE_FILTER} AND timestamp_ms >= {start_ms}"
-                    f" AND timestamp_ms < {planned_end_ms}"
+                print(
+                    f"Regular scoring active. MLflow definition run: {run_id}",
+                    flush=True,
                 )
-                with online_scorers(store, experiment_id, scorers, trace_filter):
-                    print(
-                        f"Regular scoring active. MLflow definition run: {run_id}",
-                        flush=True,
-                    )
-                    deadline = monotonic() + seconds
-                    try:
-                        while (remaining := deadline - monotonic()) > 0:
-                            sleep(min(15, remaining))
-                            approved_scorers(
-                                store,
-                                experiment_id,
-                                current_definition(),
-                                endpoint,
-                                approval,
-                            )
-                    except KeyboardInterrupt:
-                        approved_scorers(
-                            store,
-                            experiment_id,
-                            current_definition(),
-                            endpoint,
-                            approval,
-                        )
-                    end_ms = min(time_ns() // 1_000_000, planned_end_ms)
+                end_ms = score_window(
+                    client,
+                    experiment_id,
+                    scorers,
+                    definition,
+                    current_definition,
+                    start_ms,
+                    seconds,
+                )
                 log_evidence(
                     client,
                     run_id,

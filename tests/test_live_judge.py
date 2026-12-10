@@ -1,5 +1,5 @@
 from typing import get_args
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import mlflow
 import pytest
@@ -10,7 +10,6 @@ from evaluation import live_pilot
 from evaluation.live_judge import (
     CRITERIA,
     DEFAULT_MODEL,
-    TRACE_FILTER,
     LiveJudgeDefinition,
     feedback_status,
 )
@@ -110,16 +109,14 @@ def test_pilot_starts_filtered_scorers_and_stops_them_on_exit(monkeypatch, tmp_p
         pytest.fail("A failed activation must never yield a pilot")
 
     assert mlflow.get_tracking_uri() == original_uri
-    tags = client.log_dict.call_args.args[1]
-    assert tags["fingerprint"] == DEFINITION.fingerprint
-    assert tags["scorer_versions"] == {s.name: i for i, s in enumerate(scorers, 1)}
-    client.set_terminated.assert_called_once_with("definition-id")
+    client.log_dict.assert_not_called()
+    client.set_terminated.assert_called_once_with("definition-id", status="FAILED")
     assert store.upsert_online_scoring_config.call_args_list == [
         call(
             scorer=scorer,
             experiment_id="live-id",
             sample_rate=1.0,
-            filter_string=TRACE_FILTER,
+            filter_string=ANY,
         )
         for scorer in scorers[:2]
     ] + [

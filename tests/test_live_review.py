@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from dataclasses import replace
+from time import time_ns
 from unittest.mock import Mock, patch
 
 import mlflow
@@ -204,15 +205,11 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
         live_regular.activate_regular(uri, approval_id, 1)
     regular_store.upsert_online_scoring_config.assert_not_called()
 
-    ticks = iter([0, 0, 1])
-    monkeypatch.setattr(live_regular, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(live_regular, "sleep", Mock())
+    window = Mock(return_value=time_ns() // 1_000_000 + 1000)
+    monkeypatch.setattr(live_regular, "score_window", window)
     regular_id = live_regular.activate_regular(uri, approval_id, 1)
-    assert [
-        call.kwargs["sample_rate"]
-        for call in regular_store.upsert_online_scoring_config.call_args_list
-    ] == [1, 1, 1, 0, 0, 0]
-    assert all(scorer.sample_rate == 0 for scorer in store.list_scorers(experiment_id))
+    window.assert_called_once()
+    regular_store.upsert_online_scoring_config.assert_not_called()
     manifest = read_dict(client, regular_id, DEFINITION_ARTIFACT)
     assert manifest["selection"]["approval_run_id"] == approval_id
     assert manifest["mode"] == "regular"
@@ -241,3 +238,45 @@ def test_calibration_report_cannot_be_approved(tracker, synthetic_judge):
     assert not MlflowTrackingStore(uri).list_scorers(experiment_id)
     with pytest.raises(ValueError, match="held-out validation report"):
         live_review.approve_review(client, uri, run_id, digest, REVIEWER)
+
+
+def test_local_regular_feedback_round_trips_with_exact_scorer_version(
+    tracker, synthetic_judge
+):
+    client, uri, experiment_id = tracker
+    definition = replace(DEFINITION, mode="regular")
+    store = MlflowTrackingStore(uri)
+    scorers = live_review.registered_scorers(
+        store, experiment_id, definition, ENDPOINT, prepare=True
+    )
+    span = client.start_trace(
+        "ChatCV /chat",
+        inputs={"question": "Synthetic question"},
+        experiment_id=experiment_id,
+    )
+    client.end_trace(
+        span.trace_id,
+        outputs={
+            "answer": "Synthetic answer",
+            "evidence": [{"position": 1, "text": "Evidence"}],
+        },
+    )
+    trace = client.get_trace(span.trace_id, display=False)
+    live_regular.score_trace(trace, scorers, definition, lambda: definition)
+    saved = client.get_trace(span.trace_id, display=False).info.assessments
+    assert len(saved) == 3
+    assert {a.name for a in saved} == {s.name for s in scorers}
+    assert all(a.metadata["mlflow.assessment.scorerVersion"] == "1" for a in saved)
+
+
+def test_experimental_interrupt_records_closed_window(tracker, monkeypatch):
+    client, uri, _ = tracker
+    monkeypatch.setattr(live_pilot, "verified_definition", lambda *_: DEFINITION)
+    ticks = iter([1000_000_000, 2000_000_000])
+    monkeypatch.setattr(live_pilot, "time_ns", lambda: next(ticks))
+    with live_pilot.experimental_scoring(uri, ENDPOINT) as run_id:
+        assert client.get_run(run_id).info.status == "RUNNING"
+        raise KeyboardInterrupt
+    assert client.get_run(run_id).info.status == "FINISHED"
+    manifest = read_dict(client, run_id, DEFINITION_ARTIFACT)
+    assert manifest["selection"] == {"start_ms": 1000, "end_ms": 2000}

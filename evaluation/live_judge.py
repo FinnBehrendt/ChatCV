@@ -14,7 +14,7 @@ from app.monitoring.mlflow import JUDGE_INPUT_SCHEMA, JUDGE_INPUT_TAG
 
 RUBRIC_VERSION = "live-rag-v1"
 LIVE_TASK = "chatcv-live-rag"
-REGULAR_SCORER_CONTRACT = "native-live-feedback-v1"
+REGULAR_SCORER_CONTRACT = "local-verified-live-feedback-v2"
 DEFAULT_MODEL = "gpt-oss:20b"
 TRACE_FILTER = (
     "tags.`chatcv.selected` = 'true' AND tags.`chatcv.outcome` = 'completed' AND "

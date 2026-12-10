@@ -77,18 +77,20 @@ def _definition_manifest(
         or not exact_scorer_versions(versions)
     ):
         raise ValueError("Unsupported or incomplete live judge definition")
-    if mode == "regular":
-        selection = manifest.get("selection")
-        if (
-            run.data.tags.get("chatcv.evidence_sha256") != content_hash(manifest)
-            or not isinstance(selection, dict)
-            or type(selection.get("start_ms")) is not int
-            or type(selection.get("end_ms")) is not int
-            or not 0 < selection["start_ms"] <= selection["end_ms"]
-        ):
-            raise ValueError(
-                "Regular scoring selection or activation window is invalid"
-            )
+    selection = manifest.get("selection")
+    if (
+        not isinstance(selection, dict)
+        or type(selection.get("start_ms")) is not int
+        or type(selection.get("end_ms")) is not int
+        or not 0 < selection["start_ms"] <= selection["end_ms"]
+    ):
+        raise ValueError(
+            "Scoring selection window is missing or invalid; unscoped legacy runs cannot be exported"
+        )
+    if mode == "regular" and run.data.tags.get(
+        "chatcv.evidence_sha256"
+    ) != content_hash(manifest):
+        raise ValueError("Regular scoring selection or activation window is invalid")
     return manifest
 
 
@@ -121,13 +123,12 @@ def export_live_cases(
         raise ValueError("The live monitoring experiment does not exist")
     manifest = _definition_manifest(client, experiment.experiment_id, run_id)
     traces = live_traces(client, experiment.experiment_id)
-    if manifest["mode"] == "regular":
-        selection = manifest["selection"]
-        traces = (
-            trace
-            for trace in traces
-            if selection["start_ms"] <= trace.info.request_time < selection["end_ms"]
-        )
+    selection = manifest["selection"]
+    traces = (
+        trace
+        for trace in traces
+        if selection["start_ms"] <= trace.info.request_time < selection["end_ms"]
+    )
     cases, metrics = collect_export(
         traces,
         manifest,

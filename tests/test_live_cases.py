@@ -46,6 +46,7 @@ def _manifest():
         **DEFINITION.manifest(),
         "fingerprint": DEFINITION.fingerprint,
         "gateway_endpoint": "source",
+        "selection": {"start_ms": 1, "end_ms": int(NOW.timestamp() * 1000) + 1},
         "scorer_versions": {
             DEFINITION.scorer_name(criterion): 2 for criterion in CRITERIA
         },
@@ -508,3 +509,20 @@ def test_regular_export_uses_approved_window_and_separate_results(
     metrics = _metrics(output)
     assert metrics["judge_definition"]["selection"]["approval_run_id"] == "a" * 32
     assert metrics["population"]["observed_selected"] == 1
+
+
+def test_experimental_export_excludes_later_regular_population(tmp_path, monkeypatch):
+    during, request_id = _trace(age=600)
+    later, _ = _trace(age=300)
+    _fake_tracker(tmp_path, monkeypatch, [PagedList([during, later], None)])
+    manifest = _manifest()
+    manifest["selection"] = {
+        "start_ms": during.info.request_time,
+        "end_ms": later.info.request_time,
+    }
+    (tmp_path / "live_judge_definition.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    live_cases.export_live_cases(SOURCE, RUN_ID, tmp_path / "export", as_of=NOW)
+    assert list(_records(tmp_path / "export")) == [request_id]
+    assert _metrics(tmp_path / "export")["population"]["observed_selected"] == 1
