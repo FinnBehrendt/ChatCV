@@ -1,6 +1,7 @@
 """Run blind MLflow review, evaluate a local judge and explicitly approve it."""
 
 import argparse
+import json
 import re
 from collections import Counter
 from dataclasses import replace
@@ -40,7 +41,7 @@ from evaluation.reference_review import create_dropdown_review_queue
 from evaluation.runtime import configure_environment
 from evaluation.traces import root_span
 
-_CASES = Path(__file__).parent / "datasets" / "live_judge" / "v1" / "cases.json"
+_CASES = Path(__file__).parent / "datasets" / "live_judge" / "demo_resume_v1.json"
 _REVIEW_EXPERIMENT_PREFIX = "ChatCV Blind Live Judge Review - "
 _EVIDENCE_EXPERIMENT = "ChatCV Live Judge Evidence"
 _QUEUE_NAME = "Live answer review"
@@ -57,8 +58,8 @@ class SyntheticCase(BaseModel):
     case_id: str
     group: str
     split: Split
-    kind: str
-    change: str
+    kind: str = "generated"
+    change: str = "original"
     question: str
     answer: str
     passages: list[str]
@@ -92,7 +93,14 @@ class SyntheticDataset(BaseModel):
 
 
 def load_dataset() -> SyntheticDataset:
-    return SyntheticDataset.model_validate_json(_CASES.read_text(encoding="utf-8"))
+    """Reconstruct each benchmark retrieval in its original rank order."""
+    snapshot = json.loads(_CASES.read_text(encoding="utf-8"))
+    passages = snapshot["passages"]
+    cases = []
+    for row in snapshot["cases"]:
+        evidence = [passages[key] for key in row.pop("retrieved")]
+        cases.append(SyntheticCase(**row, passages=evidence))
+    return SyntheticDataset(version=snapshot["version"], cases=cases)
 
 
 def _dropdown_fields() -> dict[str, tuple[InputCategorical, str]]:

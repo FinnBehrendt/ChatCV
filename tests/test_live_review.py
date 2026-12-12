@@ -1,5 +1,6 @@
 """Blind review and manual activation with isolated MLflow and simulated ratings."""
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import replace
 from time import time_ns
@@ -24,6 +25,7 @@ from mlflow.tracking._tracking_service.utils import _get_store
 
 from app.monitoring.mlflow import LIVE_EXPERIMENT
 from evaluation import live_pilot, live_regular, live_review
+from evaluation.datasets import CASES, content_hash
 from evaluation.live_evidence import read_dict, tracking_uri
 from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
 from evaluation.live_pilot import DEFINITION_ARTIFACT
@@ -98,8 +100,39 @@ def _fill_reviews(queue_id):
         )
 
 
-def test_synthetic_dataset_counts_and_grouped_holdout():
+def test_demo_review_matches_saved_benchmark_and_keeps_topics_together():
     dataset = live_review.load_dataset()
+    demo = {row["case_id"]: row for row in json.loads(CASES.read_text())}
+    assert dataset.version == "live-demo-resume-v1"
+    assert len(dataset.cases) == len(demo) == 20
+    groups = defaultdict(set)
+    counts = defaultdict(Counter)
+    rows = []
+    for case in sorted(dataset.cases, key=lambda item: item.case_id):
+        source = demo[case.case_id]
+        assert case.question == source["question"]
+        groups[case.group].add(case.split)
+        counts[case.split][source["answerability"]] += 1
+        rows.append(
+            {
+                "case_id": case.case_id,
+                "question": case.question,
+                "answer": case.answer,
+                "evidence": case.passages,
+            }
+        )
+    assert all(len(splits) == 1 for splits in groups.values())
+    for split in ("calibration", "validation"):
+        assert counts[split] == {"full": 6, "partial": 2, "none": 2}
+    # Hash of the original benchmark projection, including ordered passage text.
+    assert content_hash(rows) == (
+        "550c3002d8026ab056d8fa55a77ef5d64c36a2c1e0d43afb8460dc8b4df03205"
+    )
+
+
+def test_synthetic_dataset_counts_and_grouped_holdout():
+    fixture = CASES.parents[2] / "live_judge" / "v1" / "cases.json"
+    dataset = live_review.SyntheticDataset.model_validate_json(fixture.read_text())
     assert len({case.case_id for case in dataset.cases}) == 20
     assert Counter(case.kind for case in dataset.cases) == {
         "correct": 5,

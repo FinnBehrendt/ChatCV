@@ -7,6 +7,68 @@ loopback and keep the pilot store separate from offline evaluation. Anyone with
 access to the tracker or its files can read the stored contents. The pilot has
 no automatic expiry for traces, review data, runs or exported bundles.
 
+## How monitoring fits into ChatCV
+
+ChatCV answers the question using its normal retrieval and generation path.
+Monitoring is off by default. When enabled, it observes the result already
+produced by the chat pipeline. It never repeats retrieval or generation.
+
+```mermaid
+flowchart LR
+    U[Visitor] -->|POST /chat| A[FastAPI and conversation state]
+    A --> R[Retrieve passages]
+    R --> G[Generate answer]
+    G -->|HTTP response| U
+    G -.-> M[Chat observation]
+    A -.->|Outcome and timing| M
+    M --> Q[Bounded in-memory queue]
+    Q --> W[Export thread]
+    W -->|OTLP over HTTP| T[(MLflow live experiment)]
+    T -->|Selected first turns| J[Separate scoring process]
+    J --> O[Local model via MLflow Gateway]
+    O --> J
+    J -->|Three assessments| T
+```
+
+The route records the first-turn decision and the retrieved evidence while
+the conversation is active. The [middleware](../app/monitoring/chat.py)
+observes the HTTP outcome and hands a ChatCV `ChatReport` to a receiver.
+The [export worker](../app/monitoring/export.py) holds up to 32 waiting
+reports plus one active export. The [MLflow adapter](../app/monitoring/mlflow.py)
+maps them to spans. Process logs stay local and independent. There is one
+selectable tracker today. A new provider could reuse the report interface,
+but would need its own mapping for trace fields, feedback and review queues.
+
+```mermaid
+sequenceDiagram
+    participant V as Visitor
+    participant C as ChatCV
+    participant W as Export worker
+    participant M as MLflow
+    participant J as Regular judge
+    V->>C: First question
+    C->>C: Retrieve and generate once
+    C-->>V: Answer
+    C--)W: Queue report if capacity remains
+    alt Tracker reachable
+        W->>M: Export trace
+        opt Selected content and regular scoring active
+            J->>M: Read eligible trace
+            J->>J: Evaluate each criterion via gateway
+            J->>M: Attach feedback
+        end
+    else Tracker unavailable
+        W->>W: Count failed delivery and continue
+    end
+```
+
+The HTTP response never waits for a tracker acknowledgment or judge verdict.
+The exporter shares the app process. Regular scoring runs in a separate
+process, and experimental scoring uses MLflow's scheduler. If chat and
+judge share an Ollama server, memory or GPU, judge calls can still slow
+later requests. Run scoring in a separate time window or on separate
+hardware when measuring chat latency. Human review requires only MLflow.
+
 ## Start the tracker and ChatCV
 
 Run the commands from the repository root. Start a fresh MLflow server in one
@@ -120,6 +182,43 @@ denominators and cover only the observed population. Keep the two JSONL
 bundles and their metrics in the isolated pilot state.
 
 ## Review and select a judge
+
+The frozen [demo snapshot](../evaluation/datasets/live_judge/demo_resume_v1.json)
+uses all 20 questions from the [demo CV catalog](../evaluation/datasets/demo_resume/v1/cases.json).
+It pairs each question with the original Ollama `gpt-oss:20b` benchmark
+answer and the four passages retrieved for that request. A shared text
+table avoids repeating identical chunks. The ordered keys in each row
+restore the exact ranking, including PDF extraction artifacts. Preparation
+needs neither the offline tracker nor a running model.
+
+```mermaid
+flowchart TD
+    B[20 saved demo CV generations] --> F[Question, answer, ranked passages]
+    B --> D[Offline evaluation with reference facts]
+    F --> C[10 blind calibration cases]
+    C --> P[Compare human and judge labels and refine prompts]
+    P --> L[Freeze rubric, prompts and model]
+    F --> H[10 held-out cases]
+    L --> V[Blind validation]
+    H --> V
+    V --> A[Inspect disagreements and decide on approval]
+    A -->|Manual approval and explicit selection| S[Regular scoring]
+```
+
+Each split contains six fully answerable, two partially answerable and two
+unanswerable questions according to the offline catalog. Related variants
+stay together. Both splits share the same CV. The live judge and reviewer
+see only question, answer and numbered passages. Reference facts, expected
+gaps, offline scores and prior labels stay out of the review traces.
+Assess factual support, relevance and explicit abstentions independently.
+An answer can be relevant even when it correctly declines to give a detail.
+
+These are unedited model outputs. The earlier hand-built error cases remain
+separate regression fixtures. Agreement on ten held-out questions cannot
+establish performance on rare failures, other CVs or visitor traffic.
+The generator and the example judge also share a model family. Keep the
+human comparison independent. Reviews and approvals are bound to the
+dataset fingerprint, so the previous fixture's results cannot qualify this one.
 
 ```sh
 pixi run --locked python -m evaluation.live_review --tracking-uri "$tracker" \
