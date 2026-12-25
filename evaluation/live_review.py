@@ -1,12 +1,11 @@
 """Run blind MLflow review, evaluate a local judge and explicitly approve it."""
 
 import argparse
-import json
 import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -18,7 +17,6 @@ from mlflow.genai.label_schemas import InputCategorical, list_label_schemas
 from mlflow.genai.review_queues import get_review_queue, list_review_queue_items
 from mlflow.genai.scorers import Scorer
 from mlflow.genai.scorers.registry import MlflowTrackingStore
-from pydantic import BaseModel
 
 from evaluation.datasets import content_hash
 from evaluation.live_evidence import (
@@ -38,10 +36,11 @@ from evaluation.live_judge import (
 )
 from evaluation.live_pilot import live_experiment_id, local_url, verified_definition
 from evaluation.reference_review import create_dropdown_review_queue
+from evaluation.review.cases import Split, SyntheticCase, SyntheticDataset, load_dataset
+from evaluation.review.holdout import HOLDOUT_VERSION, load_holdout, validate_holdout
 from evaluation.runtime import configure_environment
 from evaluation.traces import root_span
 
-_CASES = Path(__file__).parent / "datasets" / "live_judge" / "demo_resume_v1.json"
 _REVIEW_EXPERIMENT_PREFIX = "ChatCV Blind Live Judge Review - "
 _EVIDENCE_EXPERIMENT = "ChatCV Live Judge Evidence"
 _QUEUE_NAME = "Live answer review"
@@ -51,56 +50,6 @@ _APPROVAL_KIND = "live-judge-manual-approval"
 _REVIEW_ARTIFACT = "blind_review.json"
 REPORT_ARTIFACT = "live_judge_report.json"
 _APPROVAL_ARTIFACT = "manual_approval.json"
-Split = Literal["calibration", "validation"]
-
-
-class SyntheticCase(BaseModel):
-    case_id: str
-    group: str
-    split: Split
-    kind: str = "generated"
-    change: str = "original"
-    question: str
-    answer: str
-    passages: list[str]
-
-    @property
-    def inputs(self) -> dict[str, Any]:
-        return {"question": self.question}
-
-    @property
-    def outputs(self) -> dict[str, Any]:
-        return {
-            "answer": self.answer,
-            "evidence": [
-                {"position": position, "text": text}
-                for position, text in enumerate(self.passages, start=1)
-            ],
-        }
-
-
-class SyntheticDataset(BaseModel):
-    version: str
-    cases: list[SyntheticCase]
-
-    def identity(self, split: Split) -> dict[str, str]:
-        selected = [case.model_dump() for case in self.cases if case.split == split]
-        return {
-            "version": self.version,
-            "sha256": content_hash(self.model_dump()),
-            "split_sha256": content_hash(selected),
-        }
-
-
-def load_dataset() -> SyntheticDataset:
-    """Reconstruct each benchmark retrieval in its original rank order."""
-    snapshot = json.loads(_CASES.read_text(encoding="utf-8"))
-    passages = snapshot["passages"]
-    cases = []
-    for row in snapshot["cases"]:
-        evidence = [passages[key] for key in row.pop("retrieved")]
-        cases.append(SyntheticCase(**row, passages=evidence))
-    return SyntheticDataset(version=snapshot["version"], cases=cases)
 
 
 def _dropdown_fields() -> dict[str, tuple[InputCategorical, str]]:
@@ -113,9 +62,19 @@ def _dropdown_fields() -> dict[str, tuple[InputCategorical, str]]:
     }
 
 
-def create_blind_review(client: MlflowClient, split: Split) -> tuple[str, str]:
+def create_blind_review(
+    client: MlflowClient, split: Split, *, holdout: Path | None = None
+) -> tuple[str, str]:
     """Publish only judge inputs to a fresh experiment with three human dropdowns."""
-    dataset = load_dataset()
+    if holdout is not None and split != "validation":
+        raise ValueError("Fresh questions are reserved for validation")
+    dataset = load_holdout(holdout) if holdout is not None else load_dataset()
+    snapshot = {}
+    if holdout is not None:
+        snapshot["responses"] = [
+            case.model_dump(include={"case_id", "question", "answer", "passages"})
+            for case in dataset.cases
+        ]
     experiment_id = client.create_experiment(
         f"{_REVIEW_EXPERIMENT_PREFIX}{split} - {uuid4().hex[:12]}"
     )
@@ -144,9 +103,18 @@ def create_blind_review(client: MlflowClient, split: Split) -> tuple[str, str]:
                 "rubric": {criterion.key: criterion.rubric for criterion in CRITERIA},
                 "queue_id": queue_id,
                 "trace_ids": trace_ids,
+                **snapshot,
             },
         )
     return run_id, queue_id
+
+
+def _review_dataset(client: MlflowClient, run_id: str) -> SyntheticDataset:
+    run = client.get_run(exact_run_id(run_id))
+    review = read_evidence(client, run, _REVIEW_KIND, _REVIEW_ARTIFACT)
+    if "responses" in review:
+        return validate_holdout(review["responses"])
+    return load_dataset()
 
 
 def _collect_reviews(
@@ -325,7 +293,7 @@ def _judge_report(
 def evaluate_review(
     client: MlflowClient, uri: str, review_run_id: str, endpoint: str, model: str
 ) -> tuple[str, str, dict[str, Any]]:
-    dataset = load_dataset()
+    dataset = _review_dataset(client, review_run_id)
     split, records = _collect_reviews(client, review_run_id, dataset)
     if not all(
         record["completed_by"]
@@ -392,7 +360,7 @@ def _validation_report(
 ) -> tuple[Run, dict[str, Any]]:
     run = client.get_run(exact_run_id(run_id))
     report = read_evidence(client, run, _EVALUATION_KIND, REPORT_ARTIFACT)
-    dataset = load_dataset()
+    dataset = _review_dataset(client, report["review_run_id"])
     expected_ids = [
         case.case_id for case in dataset.cases if case.split == "validation"
     ]
@@ -479,6 +447,8 @@ def approve_review(
     if not approver.strip() or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
         raise ValueError("Provide the approver name and exact report SHA-256")
     run, report = _validation_report(client, validation_run_id, digest)
+    if report["dataset"]["version"] != HOLDOUT_VERSION:
+        raise ValueError("New approvals require fresh questions outside the demo cases")
     judge = report["judge"]
     definition = replace(
         verified_definition(uri, judge["gateway_endpoint"], judge["model"]),
@@ -524,6 +494,9 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     review = commands.add_parser("prepare", help="Create one blind review queue")
     review.add_argument("--split", required=True, choices=["calibration", "validation"])
+    review.add_argument(
+        "--holdout", type=Path, help="Captured responses to fresh validation questions"
+    )
     evaluate = commands.add_parser(
         "evaluate", help="Score and compare completed reviews"
     )
@@ -541,7 +514,9 @@ def main() -> None:
         with tracking_uri(args.tracking_uri):
             client = MlflowClient(tracking_uri=args.tracking_uri)
             if args.command == "prepare":
-                run_id, queue_id = create_blind_review(client, args.split)
+                run_id, queue_id = create_blind_review(
+                    client, args.split, holdout=args.holdout
+                )
                 print(f"Blind review run: {run_id}\nQueue: {queue_id}")
             elif args.command == "evaluate":
                 run_id, digest, _ = evaluate_review(

@@ -29,6 +29,7 @@ from evaluation.datasets import CASES, content_hash
 from evaluation.live_evidence import read_dict, tracking_uri
 from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
 from evaluation.live_pilot import DEFINITION_ARTIFACT
+from evaluation.review.holdout import CATALOG
 from evaluation.traces import root_span
 
 DEFINITION = LiveJudgeDefinition("fixture-judge:1", "a" * 64)
@@ -155,11 +156,23 @@ def test_synthetic_dataset_counts_and_grouped_holdout():
 
 
 def test_blind_validation_manual_approval_and_exact_regular_activation(
-    tracker, synthetic_judge, monkeypatch
+    tracker, synthetic_judge, monkeypatch, tmp_path
 ):
     client, uri, experiment_id = tracker
     store = MlflowTrackingStore(uri)
-    review_run, queue_id = live_review.create_blind_review(client, "validation")
+    holdout = tmp_path / "fresh.json"
+    holdout.write_text(
+        json.dumps(
+            [
+                {**row, "answer": "Example", "passages": ["Saved evidence"]}
+                for row in json.loads(CATALOG.read_text())
+            ]
+        )
+    )
+    review_run, queue_id = live_review.create_blind_review(
+        client, "validation", holdout=holdout
+    )
+    holdout.unlink()
     review_experiment = client.get_run(review_run).info.experiment_id
     items = list_review_queue_items(queue_id)
     assert len(items) == 10
@@ -257,6 +270,20 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
         ValueError, match="scorer definition differs|scorer versions differ"
     ):
         live_regular.activate_regular(uri, approval_id, 1)
+
+
+def test_original_validation_is_still_replayable_but_cannot_be_approved(
+    tracker, synthetic_judge
+):
+    client, uri, _ = tracker
+    review_id, queue_id = live_review.create_blind_review(client, "validation")
+    _fill_reviews(queue_id)
+    run_id, digest, report = live_review.evaluate_review(
+        client, uri, review_id, ENDPOINT, DEFINITION.model
+    )
+    assert report["case_count"] == 10
+    with pytest.raises(ValueError, match="fresh questions"):
+        live_review.approve_review(client, uri, run_id, digest, REVIEWER)
 
 
 def test_calibration_report_cannot_be_approved(tracker, synthetic_judge):

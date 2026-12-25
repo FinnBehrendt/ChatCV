@@ -90,7 +90,7 @@ def execution_configuration(settings: AppConfig) -> dict[str, Any]:
 
 def execution_identity(settings: AppConfig) -> dict[str, Any]:
     paths = sorted((ROOT / "app").rglob("*.py")) + sorted(
-        (ROOT / "evaluation").glob("*.py")
+        (ROOT / "evaluation").rglob("*.py")
     )
     digest = hashlib.sha256()
     for path in paths:

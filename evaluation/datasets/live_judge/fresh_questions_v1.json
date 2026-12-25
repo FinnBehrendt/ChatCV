@@ -1,0 +1,12 @@
+[
+  {"case_id": "fresh-01", "question": "What criterion does John use when deciding whether to adopt an emerging technology?"},
+  {"case_id": "fresh-02", "question": "Where does John's software development lifecycle begin and end?"},
+  {"case_id": "fresh-03", "question": "What two areas does John focus on when integrating machine learning models into production systems?"},
+  {"case_id": "fresh-04", "question": "Which three qualities does John emphasize in distributed system design?"},
+  {"case_id": "fresh-05", "question": "What kind of user interfaces does John's full-stack experience cover?"},
+  {"case_id": "fresh-06", "question": "What kind of teams does John enjoy collaborating with, and which department led the collaboration?"},
+  {"case_id": "fresh-07", "question": "How does John balance business value and technical quality in his professional approach?"},
+  {"case_id": "fresh-08", "question": "Which observability vendor does John use for monitoring scalable architectures?"},
+  {"case_id": "fresh-09", "question": "What does John's philosophy say about testing and code quality, and which test coverage threshold does he require?"},
+  {"case_id": "fresh-10", "question": "How often does John attend training courses as part of his continuous learning?"}
+]
