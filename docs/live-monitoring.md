@@ -261,8 +261,10 @@ against the receipt, verifies the demo configuration and checks the recorded
 model and build digests for completeness. The review stores both files' contents.
 The receipt hash travels with the dataset through evaluation and approval.
 These checks detect mismatched files. They rely on a trusted local capture
-directory and do not authenticate the producer. Older reviews without a receipt
-remain readable and cannot support a new approval.
+directory and do not authenticate the producer. Both manual approval and
+activation of a stored approval require validation on fresh holdout questions
+with a verified capture receipt. Demo answers and reviews without a receipt
+can only be used for evaluation.
 
 Each preparation creates a new experiment and queue. Reuse an existing queue
 if available. Open **Live answer review** in MLflow and select **Assign myself**

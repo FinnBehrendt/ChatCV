@@ -397,6 +397,10 @@ def _validation_report(
         raise ValueError(
             "Approval requires the exact held-out validation report and hash"
         )
+    if report["dataset"]["version"] != HOLDOUT_VERSION:
+        raise ValueError("Approval requires fresh questions outside the demo cases")
+    if not report["dataset"].get("capture_sha256"):
+        raise ValueError("Approval requires a verified capture receipt")
     split, current_reviews = _collect_reviews(client, report["review_run_id"], dataset)
     if split != "validation" or current_reviews != [
         {key: value for key, value in record.items() if key != "judge"}
@@ -467,10 +471,6 @@ def approve_review(
     if not approver.strip() or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
         raise ValueError("Provide the approver name and exact report SHA-256")
     run, report = _validation_report(client, validation_run_id, digest)
-    if report["dataset"]["version"] != HOLDOUT_VERSION:
-        raise ValueError("New approvals require fresh questions outside the demo cases")
-    if not report["dataset"].get("capture_sha256"):
-        raise ValueError("New approvals require a verified capture receipt")
     judge = report["judge"]
     definition = replace(
         verified_definition(uri, judge["gateway_endpoint"], judge["model"]),

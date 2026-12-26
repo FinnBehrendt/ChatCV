@@ -29,7 +29,12 @@ from evaluation.config import execution_identity, load_profile
 from evaluation.datasets import CASES, content_hash
 from evaluation.judges.live import CRITERIA, LiveJudgeDefinition
 from evaluation.live_pilot import DEFINITION_ARTIFACT
-from evaluation.monitoring.evidence import log_evidence, read_dict, tracking_uri
+from evaluation.monitoring.evidence import (
+    evidence_run,
+    log_evidence,
+    read_dict,
+    tracking_uri,
+)
 from evaluation.review.holdout import CATALOG
 from evaluation.traces import root_span
 
@@ -300,8 +305,8 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
         live_regular.activate_regular(uri, approval_id, 1)
 
 
-def test_original_validation_is_still_replayable_but_cannot_be_approved(
-    tracker, synthetic_judge
+def test_demo_validation_cannot_be_approved_or_activated(
+    tracker, synthetic_judge, monkeypatch
 ):
     client, uri, _ = tracker
     review_id, queue_id = live_review.create_blind_review(client, "validation")
@@ -312,6 +317,23 @@ def test_original_validation_is_still_replayable_but_cannot_be_approved(
     assert report["case_count"] == 10
     with pytest.raises(ValueError, match="fresh questions"):
         live_review.approve_review(client, uri, run_id, digest, REVIEWER)
+
+    # A stored approval can originate outside the current approval command.
+    experiment_id = client.get_run(run_id).info.experiment_id
+    with evidence_run(client, experiment_id, live_review._APPROVAL_KIND) as approval_id:
+        log_evidence(
+            client,
+            approval_id,
+            live_review._APPROVAL_ARTIFACT,
+            live_review._approval_payload(run_id, digest, report, REVIEWER),
+        )
+    monkeypatch.setattr(live_regular, "local_url", Mock())
+    monkeypatch.setattr(live_regular, "verified_definition", lambda *_: DEFINITION)
+    window = Mock(return_value=time_ns() // 1_000_000 + 1000)
+    monkeypatch.setattr(live_regular, "score_window", window)
+    with pytest.raises(ValueError, match="fresh questions"):
+        live_regular.activate_regular(uri, approval_id, 1)
+    window.assert_not_called()
 
 
 def test_calibration_report_cannot_be_approved(tracker, synthetic_judge):
