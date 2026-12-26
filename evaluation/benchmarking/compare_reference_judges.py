@@ -21,14 +21,14 @@ from evaluation.datasets import (
     resume_text,
     scoring_rows,
 )
-from evaluation.judge_schema import (
+from evaluation.judges.facts import (
     FACT_PROMPTS,
     FACT_SCHEMA,
     registry_name,
     structured_judge,
 )
-from evaluation.reference_review import FACT_LABELS
 from evaluation.reports import write_report
+from evaluation.review.reference import FACT_LABELS
 from evaluation.traces import root_span
 
 INFERENCE_PARAMS = {"temperature": 0, "max_tokens": 1200, "reasoning_effort": "low"}

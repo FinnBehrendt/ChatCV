@@ -86,7 +86,8 @@ def test_invalid_judge_stops_sweep_before_generation(
     from hydra.core.hydra_config import HydraConfig
     from omegaconf import OmegaConf
 
-    from evaluation import benchmark, sweep
+    from evaluation import sweep
+    from evaluation.benchmarking import benchmark
     from evaluation.config import DEFAULT_PROFILE
 
     with mlflow.start_run(experiment_id=tracking) as run:
@@ -117,7 +118,7 @@ def test_invalid_judge_stops_sweep_before_generation(
 def test_benchmark_rejects_missing_models_and_unknown_review_cases(
     tracking: str,
 ) -> None:
-    from evaluation.benchmark import benchmark_reference
+    from evaluation.benchmarking.benchmark import benchmark_reference
     from evaluation.config import load_profile
     from evaluation.datasets import register_reference_dataset
 
@@ -175,7 +176,7 @@ def test_benchmark_uses_real_rag_and_keeps_reviews_separate_per_run(
     )
 
     from app.modules import model_provider
-    from evaluation.benchmark import (
+    from evaluation.benchmarking.benchmark import (
         benchmark_reference,
         export_benchmark_review,
     )
@@ -361,7 +362,7 @@ def test_controlled_cases_keep_the_source_and_declared_splits(
         set_review_queue_item_status,
     )
 
-    from evaluation.benchmark import export_benchmark_review
+    from evaluation.benchmarking.benchmark import export_benchmark_review
     from evaluation.datasets import CASES, RESUME, prepare_judge_review
 
     cases = json.loads(CASES.read_text())

@@ -112,7 +112,16 @@ a synthetic CV. It records answers and retrieved passages per run, supports
 human review, and can score new runs with a judge selected against those reviews.
 
 Start with the [local evaluation guide](docs/evaluation.md) for the commands
-and MLflow views.
+and MLflow views. The [evaluation code map](docs/evaluation.md#evaluation-code-map)
+shows where to find the datasets, judges, review tools and trace exports.
+
+## Optional live monitoring
+
+The [local monitoring pilot](docs/live-monitoring.md) records `/chat` outcomes
+in a separate MLflow experiment. It is off by default. Start with synthetic
+data and inspect a first turn and a follow-up. Selected first turns include
+the answer and retrieved passages. An experimental Ollama judge can score
+them later. ChatCV keeps serving requests if the tracker goes offline.
 
 ## Continuous Integration
 

@@ -5,6 +5,8 @@ A FastAPI application that transforms static resumes into intelligent,
 conversational experiences using RAG (Retrieval-Augmented Generation).
 """
 
+import asyncio
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -15,6 +17,8 @@ from fastapi.templating import Jinja2Templates
 from app.api.routes import router as chat_router
 from app.config import config
 from app.deployment import require_single_worker
+from app.monitoring.chat import ChatMonitoringMiddleware, disabled_receiver
+from app.monitoring.export import ChatReportExporter
 from app.utils.logging_config import main_logger
 
 # Initialize logging
@@ -31,6 +35,7 @@ app = FastAPI(
 logger.info("ChatCV application starting up")
 
 app.include_router(chat_router)
+app.add_middleware(ChatMonitoringMiddleware, settings=lambda: config)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
@@ -85,10 +90,36 @@ async def health_check() -> dict[str, str]:
 async def startup_event() -> None:
     """Handle application startup tasks."""
     require_single_worker()
+    if config.monitoring_enabled:
+        if config.logging.analytics_enabled or any(
+            os.getenv(f"{namespace}_{flag}", "").lower() == "true"
+            for namespace in ("LANGSMITH", "LANGCHAIN")
+            for flag in ("TRACING", "TRACING_V2")
+        ):
+            logger.warning(
+                "Live monitoring overrides LangSmith tracing and local chat content analytics"
+            )
+        if getattr(app.state, "chat_report_receiver", None) is None:
+            tracking_uri = config.monitoring_mlflow_tracking_uri.strip()
+            if not tracking_uri:
+                raise ValueError(
+                    "Set MONITORING_MLFLOW_TRACKING_URI when MONITORING_DESTINATION=mlflow"
+                )
+            from app.monitoring.mlflow import MlflowChatTraceSink
+
+            exporter = ChatReportExporter(MlflowChatTraceSink(tracking_uri))
+            app.state.chat_report_receiver = exporter
+            app.state.chat_report_exporter = exporter
     logger.info("ChatCV application startup completed")
 
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
     """Handle application shutdown tasks."""
+    exporter = getattr(app.state, "chat_report_exporter", None)
+    if exporter is not None:
+        app.state.chat_report_receiver = disabled_receiver
+        app.state.chat_report_exporter = None
+        await asyncio.to_thread(exporter.close)
+        app.state.chat_report_receiver = None
     logger.info("ChatCV application shutting down")

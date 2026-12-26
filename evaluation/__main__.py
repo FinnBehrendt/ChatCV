@@ -77,7 +77,7 @@ def main() -> None:
     configure_environment()
     import mlflow
 
-    from evaluation.benchmark import (
+    from evaluation.benchmarking.benchmark import (
         benchmark_reference,
         export_benchmark_review,
     )
@@ -148,7 +148,7 @@ def main() -> None:
 
     installed = installed_models(f"http://127.0.0.1:{args.ollama_port}")
     if args.command == "score":
-        from evaluation.score_benchmark import score_benchmark
+        from evaluation.benchmarking.scoring import score_benchmark
 
         destination = output_path("benchmark-scores")
         try:
@@ -166,7 +166,9 @@ def main() -> None:
         print(f"{uri}/#/experiments/{experiment.experiment_id}/runs/{run_id}/artifacts")
         return
 
-    from evaluation.compare_reference_judges import compare_reference_judges
+    from evaluation.benchmarking.compare_reference_judges import (
+        compare_reference_judges,
+    )
 
     if any(name not in installed for name in args.model):
         parser.error("Install each selected judge model in Ollama first")

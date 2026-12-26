@@ -15,7 +15,7 @@ from langchain.chains.history_aware_retriever import create_history_aware_retrie
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import Runnable, RunnableLambda
 
-from app.config import AppConfig, config
+from app.config import AppConfig, config, render_chat_system_prompt
 from app.modules.conversations import Conversation, ConversationReset, Generation
 from app.modules.guardrails import QueryValidator
 from app.modules.model_provider import ModelProvider
@@ -32,7 +32,10 @@ try:
     langsmith_tracing = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
     langsmith_api_key = os.getenv("LANGSMITH_API_KEY")
 
-    if langsmith_tracing and langsmith_api_key:
+    if config.monitoring_enabled:
+        LANGSMITH_AVAILABLE = False
+        rag_logger.info("LangSmith tracing disabled by live monitoring")
+    elif langsmith_tracing and langsmith_api_key:
         LANGSMITH_AVAILABLE = True
         rag_logger.info("LangSmith tracing enabled")
     else:
@@ -136,9 +139,8 @@ class ChatRAGPipeline:
                 llm=language_model, retriever=base_retriever, prompt=retriever_prompt
             )
 
-            # Use system prompt from configuration and format with candidate name
-            system_prompt = self.config.chat_system_prompt.format(
-                candidate_name=self.config.candidate.name
+            system_prompt = render_chat_system_prompt(
+                self.config.chat_system_prompt, self.config.candidate.name
             )
 
             response_prompt = ChatPromptTemplate.from_messages(

@@ -34,9 +34,9 @@ def main(cfg: DictConfig) -> None:
 
     import mlflow
 
-    from evaluation.benchmark import benchmark_reference
+    from evaluation.benchmarking.benchmark import benchmark_reference
+    from evaluation.benchmarking.scoring import load_judge, score_with_judge
     from evaluation.datasets import register_reference_dataset
-    from evaluation.score_benchmark import load_judge, score_with_judge
 
     mlflow.set_tracking_uri(tracking_uri())
     experiment = mlflow.set_experiment(DEFAULT_EXPERIMENT)

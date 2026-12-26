@@ -14,9 +14,9 @@ from mlflow.entities import AssessmentSource, AssessmentSourceType
 from mlflow.genai.datasets import get_dataset
 from mlflow.genai.review_queues import set_review_queue_item_status
 
-from evaluation.compare_reference_judges import compare_reference_judges
+from evaluation.benchmarking.compare_reference_judges import compare_reference_judges
 from evaluation.datasets import CASES, RESUME
-from evaluation.reference_review import collect_case_reviews, create_uniform_review
+from evaluation.review.reference import collect_case_reviews, create_uniform_review
 
 HUMAN = AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id="reviewer")
 

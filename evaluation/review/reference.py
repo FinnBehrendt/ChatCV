@@ -43,7 +43,7 @@ def _find_queue(experiment_id: str, name: str) -> ReviewQueue | None:
     )
 
 
-def _create_review_queue(
+def create_dropdown_review_queue(
     experiment_id: str,
     name: str,
     trace_ids: list[str],
@@ -117,7 +117,7 @@ def create_uniform_review(
             InputCategorical(options=["correct", "missing", "incorrect"]),
             f"How does the answer address expected fact F{number}? Leave unused fact slots blank.",
         )
-    return _create_review_queue(experiment_id, queue_name, trace_ids, fields)
+    return create_dropdown_review_queue(experiment_id, queue_name, trace_ids, fields)
 
 
 def _normalize_dropdowns(

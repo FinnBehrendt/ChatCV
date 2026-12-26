@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
@@ -120,6 +120,9 @@ class AppConfig(BaseSettings):
     conversation_max_turns: int = Field(default=20, gt=0)
     conversation_idle_minutes: int = Field(default=30, gt=0)
     conversation_capacity: int = Field(default=100, gt=0)
+    monitoring_destination: Literal["off", "mlflow"] = "off"
+    monitoring_sample_percent: int = Field(default=100, ge=0, le=100)
+    monitoring_mlflow_tracking_uri: str = Field(default="", repr=False)
     openai_api_key: SecretStr | None = Field(
         default=None, alias="OPENAI_API_KEY", repr=False
     )
@@ -152,6 +155,10 @@ class AppConfig(BaseSettings):
         env_file = ".env"
         env_file_encoding = "utf-8"
         extra = "allow"
+
+    @property
+    def monitoring_enabled(self) -> bool:
+        return self.monitoring_destination != "off"
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -257,6 +264,11 @@ def load_config() -> AppConfig:
         if dotenv_disabled
         else AppConfig(**merged_data)
     )
+
+
+def render_chat_system_prompt(template: str, candidate_name: str) -> str:
+    """Apply the candidate substitution before LangChain binds the context."""
+    return template.format(candidate_name=candidate_name)
 
 
 config = load_config()

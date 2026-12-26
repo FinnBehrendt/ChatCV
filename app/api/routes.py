@@ -27,6 +27,7 @@ from app.modules.job_matching import (
 )
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
+from app.monitoring.chat import ChatObservation
 from app.utils.analytics import AdvancedAnalytics, log_login_event
 from app.utils.logging_config import api_logger
 
@@ -237,13 +238,27 @@ async def clear_conversation(
     return response
 
 
+async def _identify_chat_user(
+    request: Request, user_code: str = Depends(require_auth)
+) -> str:
+    # Dependencies can authenticate before FastAPI rejects invalid body fields.
+    observation: ChatObservation | None = getattr(
+        request.state, "chat_observation", None
+    )
+    if observation is not None and user_code != "anonymous":
+        company = get_user_info(user_code).get("company")
+        if isinstance(company, str) and company:
+            observation.company = company
+    return user_code
+
+
 @router.post("/chat")
 async def chat(
     request: Request,
     response: Response,
     conversations: Annotated[ConversationStore, Depends(get_conversation_store)],
     query: str = Body(..., embed=True),
-    user_code: str = Depends(require_auth),
+    user_code: str = Depends(_identify_chat_user),
 ):
     """
     Handle chat queries from authenticated users.
@@ -253,6 +268,9 @@ async def chat(
     user_info = get_user_info(user_code)
     company = user_info.get("company", "Unknown")
     session_token = request.cookies.get("session_token")
+    observation: ChatObservation | None = getattr(
+        request.state, "chat_observation", None
+    )
 
     try:
         visitor_id, conversation = conversations.open(
@@ -301,6 +319,8 @@ async def chat(
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
     except ConversationReset as error:
+        if observation is not None:
+            observation.outcome = "reset"
         raise HTTPException(
             status_code=409, detail="Conversation was reset; answer discarded."
         ) from error
@@ -310,29 +330,34 @@ async def chat(
 
     response_time = time.time() - start_time
 
+    if observation is not None:
+        observation.record_result(
+            first_turn=generation.first_turn, question=query, result=result
+        )
     # Optional analytics must not prevent delivery of a successful chat response.
-    try:
-        response_text = ""
-        sources = result.get("sources", [])
-        if result.get("answer") and result["answer"].get("answer"):
-            response_text = result["answer"]["answer"]
-        elif result.get("answer"):
-            response_text = str(result["answer"])
+    if not config.monitoring_enabled:
+        try:
+            response_text = ""
+            sources = result.get("sources", [])
+            if result.get("answer") and result["answer"].get("answer"):
+                response_text = result["answer"]["answer"]
+            elif result.get("answer"):
+                response_text = str(result["answer"])
 
-        advanced_analytics.log_chat_interaction_advanced(
-            user_code=user_code,
-            company=company,
-            query=query,
-            response=response_text,
-            response_time=response_time,
-            sources=sources,
-            session_token=session_token or "",
-            metadata={"llm_model": "gpt-4o-mini", "pipeline": "RAG"},
-        )
-    except Exception:
-        api_logger.warning(
-            "Analytics recording failed; returning chat response", exc_info=True
-        )
+            advanced_analytics.log_chat_interaction_advanced(
+                user_code=user_code,
+                company=company,
+                query=query,
+                response=response_text,
+                response_time=response_time,
+                sources=sources,
+                session_token=session_token or "",
+                metadata={"llm_model": "gpt-4o-mini", "pipeline": "RAG"},
+            )
+        except Exception:
+            api_logger.warning(
+                "Analytics recording failed; returning chat response", exc_info=True
+            )
 
     api_logger.info(f"Chat response generated for {company} in {response_time:.2f}s")
     return result

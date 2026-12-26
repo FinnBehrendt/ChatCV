@@ -13,8 +13,8 @@ from mlflow.genai.datasets import get_dataset
 from mlflow.genai.scorers import scorer
 
 from evaluation.datasets import reference_hash
-from evaluation.reference_review import collect_case_reviews, create_uniform_review
 from evaluation.reports import write_report
+from evaluation.review.reference import collect_case_reviews, create_uniform_review
 from evaluation.traces import root_span
 
 if TYPE_CHECKING:
