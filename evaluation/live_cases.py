@@ -87,10 +87,8 @@ def _definition_manifest(
         raise ValueError(
             "Scoring selection window is missing or invalid; unscoped legacy runs cannot be exported"
         )
-    if mode == "regular" and run.data.tags.get(
-        "chatcv.evidence_sha256"
-    ) != content_hash(manifest):
-        raise ValueError("Regular scoring selection or activation window is invalid")
+    if run.data.tags.get("chatcv.evidence_sha256") != content_hash(manifest):
+        raise ValueError("Judge definition evidence hash is missing or incorrect")
     return manifest
 
 

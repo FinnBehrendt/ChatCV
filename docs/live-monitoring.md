@@ -183,7 +183,9 @@ you have reviewed the disagreements on independent cases.
 
 Wait for the scoring command to finish or stop experimental scoring with
 Ctrl+C. Copy its printed MLflow definition run ID into `DEFINITION_RUN_ID`.
-Export reads the request window recorded by that run. Each output directory
+Export verifies the saved definition checksum for both scoring modes before
+reading the request window. A missing or mismatched checksum stops the export.
+Use a new scoring run if an old definition lacks that record. Each output directory
 must be new. Check `metrics.json` for coverage before interpreting quality.
 By default, absent feedback counts as pending for ten minutes after the
 request completes, then as missing. To include observed exporter losses,

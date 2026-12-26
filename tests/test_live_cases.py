@@ -31,6 +31,7 @@ from app.monitoring.mlflow import (
     _trace_payload,
 )
 from evaluation import live_cases
+from evaluation.datasets import content_hash
 from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
@@ -131,7 +132,10 @@ def _fake_tracker(tmp_path, monkeypatch, pages):
     client.get_experiment_by_name.return_value.experiment_id = EXPERIMENT
     client.get_run.return_value.info.experiment_id = EXPERIMENT
     client.get_run.return_value.info.status = "FINISHED"
-    client.get_run.return_value.data.tags = {"chatcv.kind": "experimental-live-judge"}
+    client.get_run.return_value.data.tags = {
+        "chatcv.kind": "experimental-live-judge",
+        "chatcv.evidence_sha256": content_hash(_manifest()),
+    }
     client.download_artifacts.return_value = str(manifest)
     client.search_traces.side_effect = pages
     constructor = Mock(return_value=client)
@@ -458,8 +462,6 @@ def test_regular_export_uses_approved_window_and_separate_results(
 ):
     from dataclasses import replace
 
-    from evaluation.datasets import content_hash
-
     definition = replace(DEFINITION, mode="regular")
     criterion = CRITERIA[0]
     regular_feedback = Feedback(
@@ -511,10 +513,31 @@ def test_regular_export_uses_approved_window_and_separate_results(
     assert metrics["population"]["observed_selected"] == 1
 
 
+@pytest.mark.parametrize("change", ["window", "version", "missing_hash"])
+def test_experimental_export_checks_the_complete_manifest(
+    tmp_path, monkeypatch, change
+):
+    client, _ = _fake_tracker(tmp_path, monkeypatch, [])
+    manifest = _manifest()
+    if change == "window":
+        manifest["selection"]["start_ms"] += 1
+    elif change == "version":
+        manifest["scorer_versions"][DEFINITION.scorer_name(CRITERIA[0])] = 999
+    else:
+        del client.get_run.return_value.data.tags["chatcv.evidence_sha256"]
+    (tmp_path / "live_judge_definition.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="evidence hash"):
+        live_cases.export_live_cases(SOURCE, RUN_ID, tmp_path / "export", as_of=NOW)
+    client.search_traces.assert_not_called()
+    assert not (tmp_path / "export").exists()
+
+
 def test_experimental_export_excludes_later_regular_population(tmp_path, monkeypatch):
     during, request_id = _trace(age=600)
     later, _ = _trace(age=300)
-    _fake_tracker(tmp_path, monkeypatch, [PagedList([during, later], None)])
+    client, _ = _fake_tracker(tmp_path, monkeypatch, [PagedList([during, later], None)])
     manifest = _manifest()
     manifest["selection"] = {
         "start_ms": during.info.request_time,
@@ -522,6 +545,9 @@ def test_experimental_export_excludes_later_regular_population(tmp_path, monkeyp
     }
     (tmp_path / "live_judge_definition.json").write_text(
         json.dumps(manifest), encoding="utf-8"
+    )
+    client.get_run.return_value.data.tags["chatcv.evidence_sha256"] = content_hash(
+        manifest
     )
     live_cases.export_live_cases(SOURCE, RUN_ID, tmp_path / "export", as_of=NOW)
     assert list(_records(tmp_path / "export")) == [request_id]
