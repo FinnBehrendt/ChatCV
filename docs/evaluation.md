@@ -230,9 +230,8 @@ The [application monitoring code](../app/monitoring/) selects and sends chat
 reports. Evaluation reads the stored traces separately. A benchmark can
 check an answer against expected facts. Live scoring uses the
 question, generated answer and ranked passages available for that request.
-Live exports require the current numbered-passage input schema. Fresh review
-snapshots require their capture receipt; historical MLflow artifact formats are
-not adapted by these modules.
+Live exports require the current numbered-passage input schema. Fresh holdout
+reviews require their capture receipt.
 
 ## Preserve local data
 

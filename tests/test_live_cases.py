@@ -489,6 +489,20 @@ def test_replay_rejects_an_unsupported_export_version(tmp_path, monkeypatch):
         live_cases.load_cases(source)
 
 
+@pytest.mark.parametrize("schema", [None, "unknown-schema"])
+def test_replay_requires_current_judge_input_schema(tmp_path, monkeypatch, schema):
+    trace, request_id = _trace()
+    _fake_tracker(tmp_path, monkeypatch, [PagedList([trace], token=None)])
+    export = tmp_path / "export"
+    live_cases.export_live_cases(SOURCE, RUN_ID, export, as_of=NOW)
+    record = _records(export)[request_id]
+    record["versions"]["judge_input_schema"] = schema
+    source = tmp_path / "incompatible.jsonl"
+    source.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid live case on line 1"):
+        live_cases.load_cases(source)
+
+
 def test_regular_export_uses_approved_window_and_separate_results(
     tmp_path, monkeypatch
 ):

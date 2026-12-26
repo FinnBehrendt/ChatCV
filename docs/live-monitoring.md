@@ -187,6 +187,9 @@ Export verifies the saved definition checksum for both scoring modes before
 reading the request window. A missing or mismatched checksum stops the export.
 Use a new scoring run if an old definition lacks that record. Each output directory
 must be new. Check `metrics.json` for coverage before interpreting quality.
+Export skips selected traces without the current `numbered-passages-v1`
+schema and counts them under `observed_selected_without_exportable_case`.
+Replay rejects a bundle if any case lacks the current schema.
 By default, absent feedback counts as pending for ten minutes after the
 request completes, then as missing. To include observed exporter losses,
 supply counts from the app logs using `--queue-dropped`, `--export-failed`
@@ -261,10 +264,11 @@ against the receipt, verifies the demo configuration and checks the recorded
 model and build digests for completeness. The review stores both files' contents.
 The receipt hash travels with the dataset through evaluation and approval.
 These checks detect mismatched files. They rely on a trusted local capture
-directory and do not authenticate the producer. Both manual approval and
-activation of a stored approval require validation on fresh holdout questions
-with a verified capture receipt. Demo answers and reviews without a receipt
-can only be used for evaluation.
+directory and do not authenticate the producer. A fresh holdout review needs
+its stored receipt even for evaluation. If it is missing, prepare a new review
+from a verified capture. Both manual approval and activation of a stored
+approval require validation on fresh holdout questions. Saved demo answers
+remain available for evaluation only.
 
 Each preparation creates a new experiment and queue. Reuse an existing queue
 if available. Open **Live answer review** in MLflow and select **Assign myself**
