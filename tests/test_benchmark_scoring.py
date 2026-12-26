@@ -13,17 +13,17 @@ from mlflow.genai.datasets import get_dataset
 from mlflow.genai.review_queues import list_review_queue_items
 
 from app.modules.rag_pipeline import ChatRAGPipeline
-from evaluation.benchmark import benchmark_reference
-from evaluation.compare_reference_judges import INFERENCE_PARAMS
+from evaluation.benchmarking.benchmark import benchmark_reference
+from evaluation.benchmarking.compare_reference_judges import INFERENCE_PARAMS
+from evaluation.benchmarking.scoring import score_benchmark
 from evaluation.config import load_profile
 from evaluation.datasets import CASES, register_reference_dataset
-from evaluation.judge_schema import (
+from evaluation.judges.facts import (
     FACT_PROMPTS,
     FACT_SCHEMA,
     LEGACY_SCHEMA,
     registry_name,
 )
-from evaluation.score_benchmark import score_benchmark
 
 
 @pytest.mark.parametrize("schema_version", [FACT_SCHEMA, LEGACY_SCHEMA])

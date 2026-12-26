@@ -15,9 +15,7 @@ from mlflow.genai.scorers import Scorer
 from mlflow.genai.scorers.registry import MlflowTrackingStore
 from mlflow.tracing.constant import AssessmentMetadataKey
 
-from evaluation.live_evidence import evidence_run, log_evidence, tracking_uri
-from evaluation.live_export import DEFAULT_FEEDBACK_GRACE
-from evaluation.live_judge import TRACE_FILTER, LiveJudgeDefinition
+from evaluation.judges.live import TRACE_FILTER, LiveJudgeDefinition
 from evaluation.live_pilot import (
     DEFINITION_ARTIFACT,
     REGULAR_RUN_KIND,
@@ -28,6 +26,8 @@ from evaluation.live_pilot import (
     verified_inference,
 )
 from evaluation.live_review import approved_scorers, load_approval
+from evaluation.monitoring.evidence import evidence_run, log_evidence, tracking_uri
+from evaluation.monitoring.export import DEFAULT_FEEDBACK_GRACE
 from evaluation.runtime import configure_environment
 from evaluation.traces import root_span
 

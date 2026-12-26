@@ -7,7 +7,7 @@ import pytest
 from mlflow.entities import Feedback
 
 from evaluation import live_regular
-from evaluation.live_judge import LiveJudgeDefinition
+from evaluation.judges.live import LiveJudgeDefinition
 from tests.test_live_cases import _trace
 
 

@@ -13,7 +13,7 @@ from mlflow.entities import TraceState
 from mlflow.genai.datasets import get_dataset
 from mlflow.genai.scorers import Scorer, get_scorer
 
-from evaluation.compare_reference_judges import (
+from evaluation.benchmarking.compare_reference_judges import (
     bind_local_judge,
     compare_case,
     evaluate_saved_cases,
@@ -21,7 +21,7 @@ from evaluation.compare_reference_judges import (
     publish_verdicts,
 )
 from evaluation.datasets import reference_hash, resume_text, scoring_rows
-from evaluation.judge_schema import FACT_SCHEMA, LEGACY_SCHEMA, registry_name
+from evaluation.judges.facts import FACT_SCHEMA, LEGACY_SCHEMA, registry_name
 from evaluation.reports import write_report
 from evaluation.traces import root_span
 

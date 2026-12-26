@@ -9,9 +9,9 @@ from mlflow.exceptions import MlflowException
 from mlflow.genai.datasets import create_dataset, get_dataset
 from pypdf import PdfReader
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RESUME = ROOT / "data" / "CV_Demo.pdf"
-CASES = Path(__file__).parent / "datasets" / "demo_resume" / "v1" / "cases.json"
+CASES = Path(__file__).parent / "demo_resume" / "v1" / "cases.json"
 JUDGE_CASES = CASES.with_name("judge_cases.yml")
 
 
@@ -198,7 +198,7 @@ def prepare_judge_review(
     import yaml
     from mlflow.entities import MlflowExperimentLocation
 
-    from evaluation.reference_review import create_uniform_review
+    from evaluation.review.reference import create_uniform_review
 
     exported = json.loads(baseline.read_text())
     if not exported["review_complete"] or any(

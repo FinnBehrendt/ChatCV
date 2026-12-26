@@ -27,9 +27,9 @@ from app.monitoring.mlflow import LIVE_EXPERIMENT
 from evaluation import live_pilot, live_regular, live_review
 from evaluation.config import execution_identity, load_profile
 from evaluation.datasets import CASES, content_hash
-from evaluation.live_evidence import log_evidence, read_dict, tracking_uri
-from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
+from evaluation.judges.live import CRITERIA, LiveJudgeDefinition
 from evaluation.live_pilot import DEFINITION_ARTIFACT
+from evaluation.monitoring.evidence import log_evidence, read_dict, tracking_uri
 from evaluation.review.holdout import CATALOG
 from evaluation.traces import root_span
 

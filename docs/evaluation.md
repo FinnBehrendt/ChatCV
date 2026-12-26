@@ -210,6 +210,25 @@ needs app traces and separately calibrated criteria such as source support
 and relevance. See MLflow's [dataset workflow](https://mlflow.org/docs/latest/genai/datasets/end-to-end-workflow/)
 and [feedback model](https://mlflow.org/docs/latest/genai/assessments/feedback/).
 
+## Evaluation code map
+
+Start with `python -m evaluation --help` for offline commands.
+The [live pilot guide](live-monitoring.md) covers the separate commands
+for collecting traces, scoring and reviewing them.
+
+| Task | Where to look |
+| --- | --- |
+| Load the synthetic CV, reference facts and question sets | [datasets](../evaluation/datasets/) |
+| Generate answers, score saved benchmarks and compare judges | [benchmarking](../evaluation/benchmarking/) |
+| Define offline fact checks and live scoring criteria | [judges](../evaluation/judges/) |
+| Prepare human review queues and verify captured responses | [review](../evaluation/review/) |
+| Read MLflow artifacts and export selected traces and assessments | [monitoring](../evaluation/monitoring/) |
+
+The [application monitoring code](../app/monitoring/) selects and sends chat
+reports. Evaluation reads the stored traces separately. A benchmark can
+check an answer against expected facts. Live scoring uses the
+question, generated answer and ranked passages available for that request.
+
 ## Preserve local data
 
 Version the synthetic fixtures, profiles and code. Keep MLflow databases,

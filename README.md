@@ -112,7 +112,8 @@ a synthetic CV. It records answers and retrieved passages per run, supports
 human review, and can score new runs with a judge selected against those reviews.
 
 Start with the [local evaluation guide](docs/evaluation.md) for the commands
-and MLflow views.
+and MLflow views. The [evaluation code map](docs/evaluation.md#evaluation-code-map)
+shows where to find the datasets, judges, review tools and trace exports.
 
 ## Optional live monitoring
 

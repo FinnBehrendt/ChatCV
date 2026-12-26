@@ -17,7 +17,7 @@ from app.monitoring.mlflow import (
     JUDGE_INPUT_TAG,
     SPAN_NAME,
 )
-from evaluation.live_judge import CRITERIA, Criterion, feedback_status
+from evaluation.judges.live import CRITERIA, Criterion, feedback_status
 
 SCHEMA_VERSION: Final = 1
 # MLflow waits five minutes before scheduling, polls once per minute, and

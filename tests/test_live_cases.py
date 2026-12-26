@@ -32,7 +32,7 @@ from app.monitoring.mlflow import (
 )
 from evaluation import live_cases
 from evaluation.datasets import content_hash
-from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
+from evaluation.judges.live import CRITERIA, LiveJudgeDefinition
 
 NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
 DEFINITION = LiveJudgeDefinition("synthetic:latest", "a" * 64)

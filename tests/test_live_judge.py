@@ -7,7 +7,7 @@ from mlflow.entities import Feedback
 from mlflow.genai.scorers import Scorer
 
 from evaluation import live_pilot
-from evaluation.live_judge import (
+from evaluation.judges.live import (
     CRITERIA,
     DEFAULT_MODEL,
     LiveJudgeDefinition,

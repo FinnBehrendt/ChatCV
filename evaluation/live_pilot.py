@@ -20,8 +20,8 @@ from mlflow.store.tracking.rest_store import RestStore
 from mlflow.utils.rest_utils import MlflowHostCreds
 
 from app.monitoring.mlflow import LIVE_EXPERIMENT
-from evaluation.live_evidence import evidence_run, log_evidence
-from evaluation.live_judge import DEFAULT_MODEL, TRACE_FILTER, LiveJudgeDefinition
+from evaluation.judges.live import DEFAULT_MODEL, TRACE_FILTER, LiveJudgeDefinition
+from evaluation.monitoring.evidence import evidence_run, log_evidence
 
 DEFINITION_ARTIFACT = "live_judge_definition.json"
 REGULAR_RUN_KIND = "regular-live-judge"
