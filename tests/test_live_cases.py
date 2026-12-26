@@ -370,7 +370,9 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
 
     constructor.assert_not_called()
     assert not client.mock_calls
-    gateway.assert_called_once_with(GATEWAY, "replay-gateway", alternate.model)
+    assert gateway.call_args_list == [
+        call(GATEWAY, "replay-gateway", alternate.model)
+    ] * (1 + 2 * len(CRITERIA) * len(original))
     mock_tracking_uri.assert_called_once_with(GATEWAY)
     live_cases.mlflow.tracing.disable.assert_called_once()
     build.assert_called_once_with("gateway:/replay-gateway")
@@ -396,6 +398,42 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         assert record["replay_judge"]["source_support"]["evidence_positions"] == [1]
         assert record["replay_judge"]["relevance"]["status"] == "error"
     assert _metrics(replay)["criteria"]["relevance"]["statuses"]["error"] == 3
+
+
+@pytest.mark.parametrize("when, expected_calls", [("before", 1), ("after", 2)])
+def test_replay_discards_bundle_on_transient_gateway_change(
+    tmp_path, monkeypatch, when, expected_calls
+):
+    from argparse import Namespace
+
+    trace, _ = _trace()
+    _fake_tracker(tmp_path, monkeypatch, [PagedList([trace], token=None)])
+    export = tmp_path / "export"
+    live_cases.export_live_cases(SOURCE, RUN_ID, export, as_of=NOW)
+    replay = tmp_path / "replay"
+    args = Namespace(
+        cases=export / "cases.jsonl",
+        output=replay,
+        gateway_uri=GATEWAY,
+        gateway_endpoint="replay",
+        model=DEFINITION.model,
+    )
+    changed = LiveJudgeDefinition(DEFINITION.model, "c" * 64)
+    # First scorer succeeds. The model changes just before or during a failing second call.
+    checks = [DEFINITION] * (3 if when == "before" else 4) + [changed, DEFINITION]
+    monkeypatch.setattr(live_cases, "verified_definition", Mock(side_effect=checks))
+    monkeypatch.setattr(live_cases.mlflow, "set_tracking_uri", Mock())
+    monkeypatch.setattr(live_cases.mlflow.tracing, "disable", Mock())
+    scorer = Mock(
+        side_effect=[Feedback(value="supported", rationale="OK"), ConnectionError()]
+    )
+    monkeypatch.setattr(LiveJudgeDefinition, "scorers", Mock(return_value=[scorer] * 3))
+
+    with pytest.raises(ValueError, match="Gateway model changed"):
+        live_cases._replay(args)
+
+    assert scorer.call_count == expected_calls
+    assert not replay.exists()
 
 
 def test_empty_export_and_replay_omit_rates_and_require_no_gateway(

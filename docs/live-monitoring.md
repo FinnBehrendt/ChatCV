@@ -214,6 +214,12 @@ and requires no fresh chat generation. Exported rates expose their
 denominators and cover only the observed population. Keep the two JSONL
 bundles and their metrics in the isolated pilot state.
 
+Replay and review check the configured gateway and installed model digest
+before and after each judge call, including failed calls. A detected change
+aborts the run without writing a replay bundle or evaluation report. Keep
+the model tag and route fixed throughout inference. Changes reversed between
+checks cannot be detected.
+
 ## Review and select a judge
 
 Use the [20 saved demo answers](../evaluation/datasets/live_judge/demo_resume_v1.json)

@@ -300,6 +300,24 @@ def test_calibration_report_cannot_be_approved(tracker, synthetic_judge):
         live_review.approve_review(client, uri, run_id, digest, REVIEWER)
 
 
+def test_validation_rejects_transient_model_change_before_publishing(
+    tracker, synthetic_judge, monkeypatch
+):
+    client, uri, _ = tracker
+    review_id, queue_id = live_review.create_blind_review(client, "validation")
+    _fill_reviews(queue_id)
+    changed = replace(DEFINITION, model_digest="b" * 64)
+    # The gateway returns to its initial version before the end of the batch.
+    gateway = Mock(side_effect=[DEFINITION, DEFINITION, changed, DEFINITION])
+    monkeypatch.setattr(live_review, "verified_definition", gateway)
+
+    with pytest.raises(ValueError, match="Gateway model changed"):
+        live_review.evaluate_review(client, uri, review_id, ENDPOINT, DEFINITION.model)
+
+    assert len(synthetic_judge) == 1
+    assert client.get_experiment_by_name(live_review._EVIDENCE_EXPERIMENT) is None
+
+
 def test_local_regular_feedback_round_trips_with_exact_scorer_version(
     tracker, synthetic_judge
 ):

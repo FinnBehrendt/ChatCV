@@ -25,6 +25,7 @@ from evaluation.live_pilot import (
     live_experiment_id,
     local_url,
     verified_definition,
+    verified_inference,
 )
 from evaluation.live_review import approved_scorers, load_approval
 from evaluation.runtime import configure_environment
@@ -48,17 +49,15 @@ def score_trace(
         ],
     }
     for scorer in scorers:
-        if current_definition() != definition:
-            raise ValueError("Gateway model changed before scoring")
-        with mlflow.tracing.context(enabled=False):
+        with verified_inference(definition, current_definition), mlflow.tracing.context(
+            enabled=False
+        ):
             try:
                 feedback = scorer(inputs=inputs, outputs=outputs)
             except Exception:  # noqa: BLE001
                 feedback = Feedback(
                     name=scorer.name, error=RuntimeError("Judge call failed")
                 )
-        if current_definition() != definition:
-            raise ValueError("Gateway model changed while scoring")
         if not isinstance(feedback, Feedback):
             feedback = Feedback(
                 name=scorer.name, error=RuntimeError("Invalid judge response")

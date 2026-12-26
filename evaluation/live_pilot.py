@@ -5,7 +5,7 @@ import fcntl
 import os
 import re
 import signal
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import gettempdir
@@ -88,6 +88,21 @@ def verified_definition(
     raise ValueError(
         "Install the selected model beforehand and use its exact Ollama name"
     )
+
+
+@contextmanager
+def verified_inference(
+    expected: LiveJudgeDefinition,
+    current: Callable[[], LiveJudgeDefinition],
+) -> Iterator[None]:
+    """Keep model checks outside the recoverable scorer error handler."""
+    if current() != expected:
+        raise ValueError("Gateway model changed before scoring")
+    try:
+        yield
+    finally:
+        if current() != expected:
+            raise ValueError("Gateway model changed while scoring")
 
 
 def live_experiment_id(client: MlflowClient) -> str:

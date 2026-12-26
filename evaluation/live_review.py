@@ -3,6 +3,7 @@
 import argparse
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,12 @@ from evaluation.live_judge import (
     LIVE_TASK,
     LiveJudgeDefinition,
 )
-from evaluation.live_pilot import live_experiment_id, local_url, verified_definition
+from evaluation.live_pilot import (
+    live_experiment_id,
+    local_url,
+    verified_definition,
+    verified_inference,
+)
 from evaluation.reference_review import create_dropdown_review_queue
 from evaluation.review.cases import Split, SyntheticCase, SyntheticDataset, load_dataset
 from evaluation.review.holdout import HOLDOUT_VERSION, load_holdout, validate_holdout
@@ -237,24 +243,27 @@ def _judge_report(
     cases: list[SyntheticCase],
     records: list[dict[str, Any]],
     scorers: list[Scorer],
+    verified: LiveJudgeDefinition,
+    current_definition: Callable[[], LiveJudgeDefinition],
 ) -> dict[str, Any]:
     mlflow_judgments = []
     for case, record in zip(cases, records, strict=True):
         judgments = {}
         for criterion, scorer in zip(CRITERIA, scorers, strict=True):
-            try:
-                feedback = scorer(inputs=case.inputs, outputs=case.outputs)
-                judgments[criterion.key] = (
-                    make_judgment(
-                        criterion, feedback, set(range(1, len(case.passages) + 1))
+            with verified_inference(verified, current_definition):
+                try:
+                    feedback = scorer(inputs=case.inputs, outputs=case.outputs)
+                    judgments[criterion.key] = (
+                        make_judgment(
+                            criterion, feedback, set(range(1, len(case.passages) + 1))
+                        )
+                        if isinstance(feedback, Feedback)
+                        else Judgment(status="invalid")
                     )
-                    if isinstance(feedback, Feedback)
-                    else Judgment(status="invalid")
-                )
-            except Exception as error:  # noqa: BLE001
-                judgments[criterion.key] = Judgment(
-                    status="error", error_code=type(error).__name__
-                )
+                except Exception as error:  # noqa: BLE001
+                    judgments[criterion.key] = Judgment(
+                        status="error", error_code=type(error).__name__
+                    )
         mlflow_judgments.append(judgments)
         record["judge"] = {key: value.model_dump() for key, value in judgments.items()}
 
@@ -303,7 +312,11 @@ def evaluate_review(
         raise ValueError(
             "Complete each blind review item and all three dropdowns before scoring"
         )
-    verified = verified_definition(uri, endpoint, model)
+
+    def current_definition() -> LiveJudgeDefinition:
+        return verified_definition(uri, endpoint, model)
+
+    verified = current_definition()
     versions = {}
     live_id = None
     if split == "validation":
@@ -318,9 +331,7 @@ def evaluate_review(
 
     cases = [case for case in dataset.cases if case.split == split]
     with mlflow.tracing.context(enabled=False):
-        breakdown = _judge_report(cases, records, scorers)
-    if verified_definition(uri, endpoint, model) != verified:
-        raise ValueError("Gateway model changed while scoring")
+        breakdown = _judge_report(cases, records, scorers, verified, current_definition)
     if (
         live_id is not None
         and scorer_versions(registered_scorers(store, live_id, definition, endpoint))
