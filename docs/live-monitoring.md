@@ -112,7 +112,11 @@ env -i "PATH=$PATH" "LOG_DIR=$pilot_logs" PYTHON_DOTENV_DISABLED=1 \
 ```
 
 `MONITORING_DESTINATION` defaults to `off`. A tracker URI alone leaves it
-off. Set `MONITORING_SAMPLE_PERCENT` to an integer from 0 to 100. Only a
+off. Enabling MLflow with a missing or blank `MONITORING_MLFLOW_TRACKING_URI`
+stops startup. A configured tracker can be offline at startup. The exporter
+connects on demand and reports failures separately.
+
+Set `MONITORING_SAMPLE_PERCENT` to an integer from 0 to 100. Only a
 completed first turn is eligible for content capture and scoring, including
 an answer that explicitly states an information gap. A follow-up or failed
 request has only a technical trace. Reset starts a fresh conversation. The
@@ -125,7 +129,7 @@ ChatCV sample is the only sampling step for the live judge.
    expect one selected trace and one technical-only trace.
 2. Inspect **ChatCV /chat**. The allowed technical fields are a random
    request ID, start time, latency, outcome, selection and reason, available
-   chat and embedding model names, a RAG configuration fingerprint, and an
+   chat and embedding model names, a RAG configuration fingerprint that includes the rendered system prompt, and an
    optional invitation company. Selected traces also contain the question,
    answer and retrieved passages in order, with passage positions and
    allowlisted source labels. The judge receives only the question, answer

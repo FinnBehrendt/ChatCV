@@ -101,16 +101,15 @@ async def startup_event() -> None:
             )
         if getattr(app.state, "chat_report_receiver", None) is None:
             tracking_uri = config.monitoring_mlflow_tracking_uri.strip()
-            if tracking_uri:
-                from app.monitoring.mlflow import MlflowChatTraceSink
-
-                exporter = ChatReportExporter(MlflowChatTraceSink(tracking_uri))
-                app.state.chat_report_receiver = exporter
-                app.state.chat_report_exporter = exporter
-            else:
-                logger.warning(
-                    "Live monitoring enabled without a dedicated tracking URI"
+            if not tracking_uri:
+                raise ValueError(
+                    "Set MONITORING_MLFLOW_TRACKING_URI when MONITORING_DESTINATION=mlflow"
                 )
+            from app.monitoring.mlflow import MlflowChatTraceSink
+
+            exporter = ChatReportExporter(MlflowChatTraceSink(tracking_uri))
+            app.state.chat_report_receiver = exporter
+            app.state.chat_report_exporter = exporter
     logger.info("ChatCV application startup completed")
 
 

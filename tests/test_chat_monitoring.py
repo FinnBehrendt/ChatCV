@@ -77,6 +77,7 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
     settings = AppConfig(
         _env_file=None,
         monitoring_destination="mlflow",
+        monitoring_mlflow_tracking_uri="http://synthetic-tracker.invalid",
         LLM_API_KEY="sentinel-model-key",
         EMBEDDING_API_KEY="sentinel-embedding-key",
         LANGSMITH_API_KEY="sentinel-langsmith-key",
@@ -108,6 +109,32 @@ def client(pilot: Pilot) -> Iterator[TestClient]:
         main.app, base_url="http://localhost", raise_server_exceptions=False
     ) as client:
         yield client
+
+
+@pytest.mark.parametrize("uri", ["", "  "])
+def test_enabled_monitoring_requires_a_target_at_startup(
+    pilot: Pilot, monkeypatch: pytest.MonkeyPatch, uri: str
+) -> None:
+    monkeypatch.setattr(main.app.state, "chat_report_receiver", None)
+    pilot.settings.monitoring_mlflow_tracking_uri = uri
+    with pytest.raises(ValueError, match="MONITORING_MLFLOW_TRACKING_URI"), TestClient(
+        main.app
+    ):
+        pytest.fail("Missing tracker configuration must fail at startup")
+
+
+def test_fingerprint_tracks_the_rendered_prompt_only() -> None:
+    settings = AppConfig(
+        _env_file=None, chat_system_prompt="Help {candidate_name}. {{context}}"
+    )
+    settings.candidate.name = "Ada"
+    first = monitoring.ChatVersions.from_settings(settings)
+    settings.candidate.name = "Grace"
+    second = monitoring.ChatVersions.from_settings(settings)
+    assert first.rag_config_fingerprint != second.rag_config_fingerprint
+    settings.chat_system_prompt = "Help Grace. {{context}}"
+    assert monitoring.ChatVersions.from_settings(settings) == second
+    assert "Grace" not in repr(second)
 
 
 def test_tracking_url_alone_leaves_chat_and_legacy_analytics_unchanged(
@@ -476,7 +503,6 @@ def test_serialization_error_cannot_export_completed_content(
 
 def _use_live_receiver(pilot: Pilot, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main.app.state, "chat_report_receiver", None)
-    pilot.settings.monitoring_mlflow_tracking_uri = "http://synthetic-tracker.invalid"
 
 
 def _mlflow_transport(monkeypatch: pytest.MonkeyPatch, handler) -> None:

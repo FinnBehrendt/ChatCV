@@ -17,7 +17,7 @@ from starlette._utils import get_route_path
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.config import AppConfig
+from app.config import AppConfig, render_chat_system_prompt
 from app.utils.logging_config import main_logger
 
 Outcome = Literal[
@@ -58,6 +58,7 @@ class ChatVersions:
     @classmethod
     def from_settings(cls, settings: AppConfig) -> "ChatVersions":
         # Fingerprint RAG settings without including endpoints, paths or credentials.
+        template = getattr(settings, "chat_system_prompt", None)
         rag_settings = (
             settings.llm.provider,
             settings.llm.model,
@@ -67,7 +68,11 @@ class ChatVersions:
             settings.embedding.chunk_size,
             settings.embedding.chunk_overlap,
             settings.vectorstore.retrieval_k,
-            getattr(settings, "chat_system_prompt", None),
+            (
+                render_chat_system_prompt(template, settings.candidate.name)
+                if template is not None
+                else None
+            ),
         )
         fingerprint = hashlib.sha256(json.dumps(rag_settings).encode()).hexdigest()
         return cls(settings.llm.model, settings.embedding.model, fingerprint)

@@ -266,4 +266,9 @@ def load_config() -> AppConfig:
     )
 
 
+def render_chat_system_prompt(template: str, candidate_name: str) -> str:
+    """Apply the candidate substitution before LangChain binds the context."""
+    return template.format(candidate_name=candidate_name)
+
+
 config = load_config()
