@@ -197,7 +197,7 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
     assert stored["capture"] == receipt
     assert stored["dataset"]["capture_sha256"] == content_hash(receipt)
     if legacy:
-        # Simulate the archived review format produced before receipts were retained.
+        # Archived fresh-review snapshots without receipts are no longer supported.
         del stored["capture"]
         del stored["dataset"]["capture_sha256"]
         log_evidence(client, review_run, "blind_review.json", stored)
@@ -221,6 +221,13 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
             set(passage) == {"position", "text"} for passage in root.outputs["evidence"]
         )
         assert not trace.info.assessments
+    if legacy:
+        with pytest.raises(ValueError, match="verified capture receipt"):
+            live_review.evaluate_review(
+                client, uri, review_run, ENDPOINT, DEFINITION.model
+            )
+        assert not synthetic_judge
+        return
     with pytest.raises(ValueError, match="Complete each blind review"):
         live_review.evaluate_review(client, uri, review_run, ENDPOINT, DEFINITION.model)
     assert not synthetic_judge
@@ -229,11 +236,6 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
     validation_id, digest, report = live_review.evaluate_review(
         client, uri, review_run, ENDPOINT, DEFINITION.model
     )
-    if legacy:
-        assert report["dataset"] == stored["dataset"]
-        with pytest.raises(ValueError, match="verified capture receipt"):
-            live_review.approve_review(client, uri, validation_id, digest, REVIEWER)
-        return
     assert len(synthetic_judge) == 30
     assert report["case_count"] == 10
     assert report["judge"]["model_digest"] == DEFINITION.model_digest

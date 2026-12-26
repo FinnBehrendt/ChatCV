@@ -32,6 +32,8 @@ from evaluation.live_pilot import (
     verified_definition,
     verified_inference,
 )
+from evaluation.metrics.live import ratio, summarize
+from evaluation.monitoring.cases import Judgment
 from evaluation.monitoring.evidence import (
     evidence_run,
     exact_run_id,
@@ -40,7 +42,7 @@ from evaluation.monitoring.evidence import (
     read_evidence,
     tracking_uri,
 )
-from evaluation.monitoring.export import Judgment, make_judgment, ratio, summarize
+from evaluation.monitoring.export import make_judgment
 from evaluation.review.cases import Split, SyntheticCase, SyntheticDataset, load_dataset
 from evaluation.review.holdout import (
     HOLDOUT_VERSION,
@@ -125,9 +127,12 @@ def _review_dataset(client: MlflowClient, run_id: str) -> SyntheticDataset:
     run = client.get_run(exact_run_id(run_id))
     review = read_evidence(client, run, _REVIEW_KIND, _REVIEW_ARTIFACT)
     if "responses" in review:
+        if "capture" not in review:
+            raise ValueError(
+                "Fresh review responses require a verified capture receipt"
+            )
         dataset = validate_holdout(review["responses"])
-        if "capture" in review:
-            bind_capture(dataset, review["responses"], review["capture"])
+        bind_capture(dataset, review["responses"], review["capture"])
         return dataset
     return load_dataset()
 

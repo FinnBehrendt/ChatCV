@@ -155,7 +155,7 @@ def _metrics(path: Path):
     return json.loads((path / "metrics.json").read_text(encoding="utf-8"))
 
 
-def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
+def test_exports_current_trace_format_and_replays_when_the_source_is_offline(
     tmp_path, monkeypatch
 ):
     support = _feedback(
@@ -184,7 +184,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
             _feedback(2, value="not_applicable", rationale="Kein Verzicht."),
         ]
     )
-    old, old_id = _trace(
+    old, _ = _trace(
         legacy=True,
         assessments=[
             _feedback(0, value="no_factual_claims", rationale="Nur Verzicht."),
@@ -224,15 +224,11 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         call(experiment_ids=[EXPERIMENT], max_results=100, page_token="page-2"),
     ]
     original = _records(export)
-    assert set(original) == {first_id, old_id, recent_id}
-    assert (
-        original[first_id]["passages"]
-        == original[old_id]["passages"]
-        == [
-            {"position": 1, "text": "Ada nutzt Python.\n", "source": "cv"},
-            {"position": 3, "text": "", "source": None},
-        ]
-    )
+    assert set(original) == {first_id, recent_id}
+    assert original[first_id]["passages"] == [
+        {"position": 1, "text": "Ada nutzt Python.\n", "source": "cv"},
+        {"position": 3, "text": "", "source": None},
+    ]
     assert original[first_id]["versions"] == {
         "chat_model": "synthetic-chat",
         "embedding_model": "synthetic-embed",
@@ -245,7 +241,6 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         "judge_definition_run_id": RUN_ID,
         "judge_mode": "experimental",
     }
-    assert original[old_id]["versions"]["judge_input_schema"] is None
     original_support = original[first_id]["original_judge"]["source_support"]
     assert original_support == {
         "status": "valid",
@@ -269,7 +264,6 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
     assert history[4]["active"] is False
     saved = (export / "cases.jsonl").read_text(encoding="utf-8")
     assert "private-reviewer" not in saved and "private diagnostic" not in saved
-    assert original[old_id]["original_judge"]["relevance"]["status"] == "error"
     assert original[recent_id]["original_judge"]["relevance"]["status"] == "invalid"
     assert original[recent_id]["original_judge"]["abstention"]["status"] == "pending"
 
@@ -279,7 +273,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         "observed_traces": 7,
         "observed_eligible": 5,
         "observed_selected": 4,
-        "exported_cases": 3,
+        "exported_cases": 2,
         "total_requests": None,
         "total_eligible": None,
         "total_selected": None,
@@ -298,7 +292,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         },
     }
     assert report["trace_losses"] == {
-        "observed_selected_without_exportable_case": 1,
+        "observed_selected_without_exportable_case": 2,
         "app_log_counts": {
             "queue_dropped": 2,
             "export_failed": None,
@@ -387,7 +381,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         },
     )
     for scorer in scorers:
-        assert scorer.call_args_list == [expected] * 3
+        assert scorer.call_args_list == [expected] * 2
 
     assert (export / "cases.jsonl").read_text(encoding="utf-8") == saved
     replayed = _records(replay)
@@ -397,7 +391,7 @@ def test_exports_both_trace_formats_and_replays_when_the_source_is_offline(
         assert record["replay_judge_fingerprint"] == alternate.fingerprint
         assert record["replay_judge"]["source_support"]["evidence_positions"] == [1]
         assert record["replay_judge"]["relevance"]["status"] == "error"
-    assert _metrics(replay)["criteria"]["relevance"]["statuses"]["error"] == 3
+    assert _metrics(replay)["criteria"]["relevance"]["statuses"]["error"] == 2
 
 
 @pytest.mark.parametrize("when, expected_calls", [("before", 1), ("after", 2)])
