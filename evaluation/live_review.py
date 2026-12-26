@@ -43,7 +43,12 @@ from evaluation.live_pilot import (
 )
 from evaluation.reference_review import create_dropdown_review_queue
 from evaluation.review.cases import Split, SyntheticCase, SyntheticDataset, load_dataset
-from evaluation.review.holdout import HOLDOUT_VERSION, load_holdout, validate_holdout
+from evaluation.review.holdout import (
+    HOLDOUT_VERSION,
+    bind_capture,
+    load_holdout,
+    validate_holdout,
+)
 from evaluation.runtime import configure_environment
 from evaluation.traces import root_span
 
@@ -75,8 +80,9 @@ def create_blind_review(
     if holdout is not None and split != "validation":
         raise ValueError("Fresh questions are reserved for validation")
     dataset = load_holdout(holdout) if holdout is not None else load_dataset()
-    snapshot = {}
+    snapshot: dict[str, Any] = {}
     if holdout is not None:
+        snapshot["capture"] = dataset.capture
         snapshot["responses"] = [
             case.model_dump(include={"case_id", "question", "answer", "passages"})
             for case in dataset.cases
@@ -119,7 +125,10 @@ def _review_dataset(client: MlflowClient, run_id: str) -> SyntheticDataset:
     run = client.get_run(exact_run_id(run_id))
     review = read_evidence(client, run, _REVIEW_KIND, _REVIEW_ARTIFACT)
     if "responses" in review:
-        return validate_holdout(review["responses"])
+        dataset = validate_holdout(review["responses"])
+        if "capture" in review:
+            bind_capture(dataset, review["responses"], review["capture"])
+        return dataset
     return load_dataset()
 
 
@@ -460,6 +469,8 @@ def approve_review(
     run, report = _validation_report(client, validation_run_id, digest)
     if report["dataset"]["version"] != HOLDOUT_VERSION:
         raise ValueError("New approvals require fresh questions outside the demo cases")
+    if not report["dataset"].get("capture_sha256"):
+        raise ValueError("New approvals require a verified capture receipt")
     judge = report["judge"]
     definition = replace(
         verified_definition(uri, judge["gateway_endpoint"], judge["model"]),
@@ -506,7 +517,9 @@ def main() -> None:
     review = commands.add_parser("prepare", help="Create one blind review queue")
     review.add_argument("--split", required=True, choices=["calibration", "validation"])
     review.add_argument(
-        "--holdout", type=Path, help="Captured responses to fresh validation questions"
+        "--holdout",
+        type=Path,
+        help="Path to responses.json alongside its capture.json receipt",
     )
     evaluate = commands.add_parser(
         "evaluate", help="Score and compare completed reviews"

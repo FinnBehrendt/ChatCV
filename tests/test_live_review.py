@@ -25,8 +25,9 @@ from mlflow.tracking._tracking_service.utils import _get_store
 
 from app.monitoring.mlflow import LIVE_EXPERIMENT
 from evaluation import live_pilot, live_regular, live_review
+from evaluation.config import execution_identity, load_profile
 from evaluation.datasets import CASES, content_hash
-from evaluation.live_evidence import read_dict, tracking_uri
+from evaluation.live_evidence import log_evidence, read_dict, tracking_uri
 from evaluation.live_judge import CRITERIA, LiveJudgeDefinition
 from evaluation.live_pilot import DEFINITION_ARTIFACT
 from evaluation.review.holdout import CATALOG
@@ -155,8 +156,9 @@ def test_synthetic_dataset_counts_and_grouped_holdout():
     assert all(len(group_splits) == 1 for group_splits in splits.values())
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 def test_blind_validation_manual_approval_and_exact_regular_activation(
-    tracker, synthetic_judge, monkeypatch, tmp_path
+    tracker, synthetic_judge, monkeypatch, tmp_path, legacy
 ):
     client, uri, experiment_id = tracker
     store = MlflowTrackingStore(uri)
@@ -169,10 +171,31 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
             ]
         )
     )
+    _, profile = load_profile()
+    config = execution_identity(profile)
+    config["model_digests"] = {
+        profile.llm.model: "a" * 64,
+        profile.embedding.model: "b" * 64,
+    }
+    receipt = {
+        "configuration": config,
+        "responses_sha256": content_hash(json.loads(holdout.read_text())),
+    }
+    capture = tmp_path / "capture.json"
+    capture.write_text(json.dumps(receipt))
     review_run, queue_id = live_review.create_blind_review(
         client, "validation", holdout=holdout
     )
     holdout.unlink()
+    capture.unlink()
+    stored = read_dict(client, review_run, "blind_review.json")
+    assert stored["capture"] == receipt
+    assert stored["dataset"]["capture_sha256"] == content_hash(receipt)
+    if legacy:
+        # Simulate the archived review format produced before receipts were retained.
+        del stored["capture"]
+        del stored["dataset"]["capture_sha256"]
+        log_evidence(client, review_run, "blind_review.json", stored)
     review_experiment = client.get_run(review_run).info.experiment_id
     items = list_review_queue_items(queue_id)
     assert len(items) == 10
@@ -201,6 +224,11 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
     validation_id, digest, report = live_review.evaluate_review(
         client, uri, review_run, ENDPOINT, DEFINITION.model
     )
+    if legacy:
+        assert report["dataset"] == stored["dataset"]
+        with pytest.raises(ValueError, match="verified capture receipt"):
+            live_review.approve_review(client, uri, validation_id, digest, REVIEWER)
+        return
     assert len(synthetic_judge) == 30
     assert report["case_count"] == 10
     assert report["judge"]["model_digest"] == DEFINITION.model_digest
@@ -232,7 +260,7 @@ def test_blind_validation_manual_approval_and_exact_regular_activation(
     )
     approval = live_review.load_approval(client, approval_id)
     assert approval["validation_run_id"] == validation_id
-    assert approval["dataset"] == report["dataset"]
+    assert approval["dataset"] == report["dataset"] == stored["dataset"]
 
     monkeypatch.setattr(
         live_regular,

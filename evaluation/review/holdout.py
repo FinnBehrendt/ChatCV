@@ -1,11 +1,13 @@
 """Load captured ChatCV responses for the fresh blind review."""
 
 import json
+import re
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
+from evaluation.datasets import content_hash
 from evaluation.review.cases import SyntheticCase, SyntheticDataset
 
 HOLDOUT_VERSION = "fresh-questions-v1"
@@ -28,8 +30,46 @@ class _Response(BaseModel):
 
 
 def load_holdout(path: Path) -> SyntheticDataset:
-    """Match a JSON array of responses to the catalog, preserving retrieval order."""
-    return validate_holdout(json.loads(path.read_bytes()))
+    """Check the capture receipt before creating any MLflow resources."""
+    data = json.loads(path.read_bytes())
+    dataset = validate_holdout(data)
+    receipt = json.loads(path.with_name("capture.json").read_bytes())
+    if [row["case_id"] for row in data] != [c.case_id for c in dataset.cases]:
+        raise ValueError("Expected the original capture order")
+    bind_capture(dataset, data, receipt)
+    return dataset
+
+
+def bind_capture(dataset: SyntheticDataset, data: object, receipt: object) -> None:
+    from evaluation.config import execution_configuration, load_profile
+
+    if not isinstance(receipt, dict) or set(receipt) != {
+        "configuration",
+        "responses_sha256",
+    }:
+        raise ValueError("Invalid capture receipt")
+    if receipt["responses_sha256"] != content_hash(data):
+        raise ValueError("Responses differ from the capture receipt")
+
+    _, profile = load_profile()
+    config = receipt["configuration"]
+    if not isinstance(config, dict):
+        raise TypeError("Missing capture configuration")
+    settings = config.copy()
+    models = settings.pop("model_digests", None)
+    source = settings.pop("source_sha256", None)
+    lock = settings.pop("lockfile_sha256", None)
+    if (
+        settings != execution_configuration(profile)
+        or not isinstance(models, dict)
+        or set(models) != {profile.llm.model, profile.embedding.model}
+        or not all(
+            isinstance(d, str) and re.fullmatch(r"[a-f0-9]{64}", d)
+            for d in (source, lock, *models.values())
+        )
+    ):
+        raise ValueError("Invalid demo capture configuration or digests")
+    dataset.capture = receipt
 
 
 def validate_holdout(data: object) -> SyntheticDataset:

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from evaluation.datasets import content_hash
 
@@ -45,14 +45,19 @@ class SyntheticCase(BaseModel):
 class SyntheticDataset(BaseModel):
     version: str
     cases: list[SyntheticCase]
+    # Preserve the question/answer hash and historical datasets without a receipt.
+    capture: dict[str, Any] | None = Field(default=None, exclude=True)
 
     def identity(self, split: Split) -> dict[str, str]:
         selected = [case.model_dump() for case in self.cases if case.split == split]
-        return {
+        identity = {
             "version": self.version,
             "sha256": content_hash(self.model_dump()),
             "split_sha256": content_hash(selected),
         }
+        if self.capture is not None:
+            identity["capture_sha256"] = content_hash(self.capture)
+        return identity
 
 
 def load_dataset() -> SyntheticDataset:

@@ -256,6 +256,14 @@ pixi run --locked python -m evaluation.live_review --tracking-uri "$tracker" \
   prepare --split validation --holdout "$fresh/capture/responses.json"
 ```
 
+Keep `capture.json` beside `responses.json`. Preparation checks the responses
+against the receipt, verifies the demo configuration and checks the recorded
+model and build digests for completeness. The review stores both files' contents.
+The receipt hash travels with the dataset through evaluation and approval.
+These checks detect mismatched files. They rely on a trusted local capture
+directory and do not authenticate the producer. Older reviews without a receipt
+remain readable and cannot support a new approval.
+
 Each preparation creates a new experiment and queue. Reuse an existing queue
 if available. Open **Live answer review** in MLflow and select **Assign myself**
 if prompted. Use only the question, answer and numbered passages. Complete
