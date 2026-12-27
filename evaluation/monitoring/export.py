@@ -9,7 +9,6 @@ from typing import Any, Final, Literal
 from mlflow import MlflowClient
 from mlflow.entities import Expectation, Feedback, Trace
 from mlflow.tracing.constant import AssessmentMetadataKey
-from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from app.monitoring.mlflow import (
     EVIDENCE_SOURCES_ATTRIBUTE,
@@ -18,91 +17,21 @@ from app.monitoring.mlflow import (
     SPAN_NAME,
 )
 from evaluation.judges.live import CRITERIA, Criterion, feedback_status
+from evaluation.metrics.live import ratio, summarize
+from evaluation.monitoring.cases import (
+    AssessmentKind,
+    CaseVersion,
+    Judgment,
+    LiveCase,
+    OriginalAssessment,
+    Passage,
+    TraceLosses,
+)
 
 SCHEMA_VERSION: Final = 1
 # MLflow waits five minutes before scheduling, polls once per minute, and
 # can spend roughly three further minutes retrying a failed judge call.
 DEFAULT_FEEDBACK_GRACE = timedelta(minutes=10)
-FeedbackStatus = Literal["pending", "missing", "error", "invalid", "valid"]
-AssessmentKind = Literal["judge_feedback", "human_feedback", "human_expectation"]
-STATUSES: tuple[FeedbackStatus, ...] = (
-    "pending",
-    "missing",
-    "error",
-    "invalid",
-    "valid",
-)
-NON_APPLICABLE = {"no_factual_claims", "not_applicable"}
-
-
-class Passage(BaseModel):
-    position: StrictInt
-    text: str
-    source: str | None = None
-
-
-class Judgment(BaseModel):
-    status: FeedbackStatus
-    value: Any = None
-    rationale: str | None = None
-    evidence_positions: list[int] = Field(default_factory=list)
-    unresolved_evidence_positions: list[int] = Field(default_factory=list)
-    error_code: str | None = None
-
-
-class OriginalAssessment(Judgment):
-    name: str
-    kind: AssessmentKind
-    assessment_id: str | None
-    overrides: str | None
-    active: bool
-    updated_at_ms: int | None
-    scorer_name: str | None
-    scorer_version: str | None
-    scorer_mode: Literal["experimental", "regular"] | None = None
-
-
-class CaseVersion(BaseModel):
-    chat_model: str | None
-    embedding_model: str | None
-    rag_config_fingerprint: str | None
-    judge_input_schema: str | None
-    judge_fingerprint: str
-    judge_model: str
-    judge_model_digest: str
-    judge_rubric_version: str
-    judge_definition_run_id: str
-    judge_mode: Literal["experimental", "regular"] = "experimental"
-
-
-class LiveCase(BaseModel):
-    schema_version: Literal[1]
-    request_id: str
-    trace_id: str
-    started_at_ms: int
-    duration_ms: int | None
-    company: str | None
-    question: str
-    answer: str
-    passages: list[Passage]
-    versions: CaseVersion
-    original_judge: dict[str, Judgment]
-    original_assessments: dict[str, list[OriginalAssessment]]
-
-    @model_validator(mode="after")
-    def check_passage_positions(self) -> "LiveCase":
-        positions = [passage.position for passage in self.passages]
-        if any(position < 1 for position in positions) or positions != sorted(
-            set(positions)
-        ):
-            raise ValueError("Passage positions must be positive and increasing")
-        return self
-
-
-class TraceLosses(BaseModel):
-    queue_dropped: int | None = None
-    export_failed: int | None = None
-    discarded_at_shutdown: int | None = None
 
 
 def make_judgment(
@@ -130,36 +59,6 @@ def make_judgment(
             position for position in cited if position not in available
         ],
     )
-
-
-def summarize(judgments: list[dict[str, Judgment]], *, scope: str) -> dict[str, Any]:
-    total = len(judgments)
-    per_criterion = {}
-    for criterion in CRITERIA:
-        results = [case[criterion.key] for case in judgments]
-        statuses = Counter(result.status for result in results)
-        labels = Counter(result.value for result in results if result.status == "valid")
-        applicable = sum(
-            labels[label] for label in criterion.labels if label not in NON_APPLICABLE
-        )
-        per_criterion[criterion.key] = {
-            "statuses": {status: statuses[status] for status in STATUSES},
-            "coverage": ratio(statuses["valid"], total, scope),
-            "categories": {label: labels[label] for label in criterion.labels},
-            "quality_distribution": {
-                label: ratio(labels[label], applicable, "applicable_valid_judgments")
-                for label in criterion.labels
-                if label not in NON_APPLICABLE
-            },
-        }
-    return per_criterion
-
-
-def ratio(count: int, total: int, scope: str) -> dict[str, Any]:
-    result = {"numerator": count, "denominator": total, "scope": scope}
-    if total:
-        return {**result, "rate": count / total}
-    return result
 
 
 def _assessments(
@@ -252,7 +151,7 @@ def _case_fields(trace: Trace, manifest: dict[str, Any], run_id: str) -> dict[st
     if not isinstance(inputs, dict) or not isinstance(outputs, dict):
         raise TypeError("Missing case inputs or outputs")
     schema = trace.info.tags.get(JUDGE_INPUT_TAG)
-    if schema not in (None, JUDGE_INPUT_SCHEMA):
+    if schema != JUDGE_INPUT_SCHEMA:
         raise ValueError("Unsupported source judge input schema")
     sources = root.attributes.get(EVIDENCE_SOURCES_ATTRIBUTE, {})
     if not isinstance(sources, dict) or not isinstance(outputs.get("evidence"), list):
@@ -267,7 +166,7 @@ def _case_fields(trace: Trace, manifest: dict[str, Any], run_id: str) -> dict[st
                 {
                     "position": position,
                     "text": passage.get("text"),
-                    "source": sources.get(str(position), passage.get("source")),
+                    "source": sources.get(str(position)),
                 }
             )
         )

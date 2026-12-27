@@ -222,12 +222,16 @@ for collecting traces, scoring and reviewing them.
 | Generate answers, score saved benchmarks and compare judges | [benchmarking](../evaluation/benchmarking/) |
 | Define offline fact checks and live scoring criteria | [judges](../evaluation/judges/) |
 | Prepare human review queues and verify captured responses | [review](../evaluation/review/) |
+| Define portable live case records | [monitoring/cases.py](../evaluation/monitoring/cases.py) |
 | Read MLflow artifacts and export selected traces and assessments | [monitoring](../evaluation/monitoring/) |
+| Calculate live and replay quality distributions and coverage | [metrics/live.py](../evaluation/metrics/live.py) |
 
 The [application monitoring code](../app/monitoring/) selects and sends chat
 reports. Evaluation reads the stored traces separately. A benchmark can
 check an answer against expected facts. Live scoring uses the
 question, generated answer and ranked passages available for that request.
+Live exports require the current numbered-passage input schema. Fresh holdout
+reviews require their capture receipt.
 
 ## Preserve local data
 

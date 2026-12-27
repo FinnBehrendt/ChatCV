@@ -29,17 +29,15 @@ from evaluation.live_pilot import (
     verified_definition,
     verified_inference,
 )
+from evaluation.metrics.live import summarize
+from evaluation.monitoring.cases import Judgment, LiveCase, TraceLosses
 from evaluation.monitoring.evidence import exact_scorer_versions, read_dict
 from evaluation.monitoring.export import (
     DEFAULT_FEEDBACK_GRACE,
     SCHEMA_VERSION,
-    Judgment,
-    LiveCase,
-    TraceLosses,
     collect_export,
     live_traces,
     make_judgment,
-    summarize,
 )
 from evaluation.runtime import configure_environment
 
@@ -152,7 +150,7 @@ def load_cases(source: Path) -> list[LiveCase]:
         for number, line in enumerate(file, start=1):
             try:
                 case = LiveCase.model_validate_json(line)
-                if case.versions.judge_input_schema not in (None, JUDGE_INPUT_SCHEMA):
+                if case.versions.judge_input_schema != JUDGE_INPUT_SCHEMA:
                     raise ValueError("Unsupported source judge input schema")
                 if case.request_id in ids:
                     raise ValueError("Duplicate request ID")
