@@ -73,6 +73,8 @@ pixi run dev
 | Command | Purpose |
 | --- | --- |
 | `pixi run test` | Run non-browser tests; no browser download required |
+| `pixi run web-install` | Install locked frontend dependencies before running browser tests |
+| `pixi run web-build` | Build the preview for FastAPI |
 | `pixi run browser-install` | Download headless Chromium for UI tests |
 | `pixi run test-browser` | Run only browser tests |
 | `pixi run test-full` | Run all tests, including browser tests |
@@ -146,6 +148,11 @@ Run `pixi run web-types` after API changes and commit `frontend/src/api.ts`.
 and the build. Follow with `pixi run browser-install` and `pixi run check-full`.
 To roll back the preview, redeploy the previous version and restore your
 previous YAML configuration.
+
+For frontend development, run `pixi run dev` and, in a second terminal,
+`pixi run npm --prefix frontend run dev`. Open the Vite URL at `/v2/`.
+Vite forwards the profile API, the original chat page and its requests
+to FastAPI on port 8000.
 
 ## Evaluation
 
@@ -488,12 +495,20 @@ Just open an issue or send a PR. I'm always looking to make this better.
 
 The test suite includes Chromium UI tests against a temporary local app with
 synthetic documents and model responses (no API keys or model server needed).
-Install its headless browser once after installing the Pixi environment:
+From a fresh checkout, install the locked dependencies and headless browser
+before running the full checks:
 
 ```bash
+pixi install --locked
+pixi run --locked web-install
 pixi run --locked browser-install
+pixi run --locked web-check
 pixi run --locked check-full
 ```
+
+The browser test tasks rebuild the preview automatically. For a direct
+pytest invocation, run `pixi run --locked web-build` first. Repeat
+`web-install` after the frontend lockfile changes.
 
 On Linux, use `pixi run --locked browser-install-ci` if browser system libraries
 are also needed (may require administrator access). CI performs this setup and

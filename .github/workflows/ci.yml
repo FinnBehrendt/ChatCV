@@ -36,13 +36,13 @@ jobs:
     - name: Install locked frontend dependencies
       run: pixi run --locked web-install
 
-    - name: Verify OpenAPI types, lint, test, type-check and build the preview
-      run: pixi run --locked web-check
+    - name: Verify OpenAPI types, lint, test and type-check the preview
+      run: pixi run --locked web-verify
 
     - name: Install headless browser for UI tests
       run: pixi run --locked browser-install-ci
 
-    - name: Run all tests including browser tests with coverage
+    - name: Build the preview and run all tests including browser tests with coverage
       run: pixi run --locked test-cov --cov-report=html
 
     - name: Upload coverage to Codecov
