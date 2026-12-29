@@ -7,6 +7,7 @@ conversational experiences using RAG (Retrieval-Augmented Generation).
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -39,9 +40,25 @@ app.add_middleware(ChatMonitoringMiddleware, settings=lambda: config)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 preview = Path("frontend/dist")
-if preview.is_dir():
+preview_assets = preview / "assets"
+assets_mounted = preview_assets.is_dir()
+if assets_mounted:
     app.mount(
-        "/v2/assets", StaticFiles(directory=preview / "assets"), name="preview-assets"
+        "/v2/assets", StaticFiles(directory=preview_assets), name="preview-assets"
+    )
+
+
+def preview_ready(index: Path) -> bool:
+    """Check Vite's entry files even if a partial build left stale assets."""
+    if not assets_mounted:
+        return False
+    try:
+        html = index.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    files = re.findall(r'(?:src|href)="/v2/assets/([^"]+)"', html)
+    return any(name.endswith(".js") for name in files) and all(
+        (preview_assets / name).is_file() for name in files
     )
 
 
@@ -49,7 +66,7 @@ if preview.is_dir():
 @app.get("/v2/", include_in_schema=False)
 def profile_preview() -> FileResponse:
     index_file = preview / "index.html"
-    if not index_file.is_file():
+    if not preview_ready(index_file):
         raise HTTPException(
             status_code=503, detail="Profile preview has not been built"
         )

@@ -159,7 +159,7 @@ class PublicProfile(Profile):
 class CandidateConfig(BaseModel):
     """Configuration for candidate information displayed in the application."""
 
-    name: str = "Finn Behrendt"
+    name: Text = "Finn Behrendt"
     profile: Profile = Profile()
     email: str = "finn.behrendt@example.com"
     linkedin: str = "https://linkedin.com/in/finn-behrendt"

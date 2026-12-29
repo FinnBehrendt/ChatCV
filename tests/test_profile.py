@@ -1,8 +1,41 @@
+import runpy
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 import main
 from app.config import load_config
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_blank_candidate_name_fails_at_config_load(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    Path("config").mkdir()
+    Path("config/base.yml").write_text(f'candidate:\n  name: "{name}"\n')
+    with pytest.raises(ValueError, match="candidate.name"):
+        load_config()
+
+
+@pytest.mark.parametrize("assets", [False, True])
+def test_incomplete_build_keeps_chat_available(tmp_path, monkeypatch, assets):
+    root = Path(main.__file__).parent
+    monkeypatch.chdir(tmp_path)
+    Path("static").mkdir()
+    Path("templates").symlink_to(root / "templates", target_is_directory=True)
+    preview = Path("frontend/dist")
+    preview.mkdir(parents=True)
+    (preview / "index.html").write_text('<script src="/v2/assets/app.js"></script>')
+    if assets:
+        (preview / "assets").mkdir()
+        (preview / "assets/old.js").touch()
+
+    client = TestClient(runpy.run_path(str(root / "main.py"))["app"])
+    assert client.get("/").status_code == 200
+    assert client.get("/health").status_code == 200
+    for path in ("/v2", "/v2/"):
+        assert client.get(path).status_code == 503
 
 
 def test_public_profile_only_exposes_approved_fields(monkeypatch: pytest.MonkeyPatch):
