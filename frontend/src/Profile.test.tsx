@@ -1,0 +1,62 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test } from "vitest";
+import type { components } from "./api";
+import { Profile } from "./Profile";
+
+afterEach(cleanup);
+
+test("the theme switch overrides the default appearance", () => {
+  render(<Profile profile={sample} />);
+  const toggle = screen.getByRole("button", { name: "Dark mode" });
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("only enabled details open without a chat connection", () => {
+  render(
+    <Profile
+      profile={{ ...sample, actions: ["overview"], overview: "Local guide" }}
+    />,
+  );
+  expect(screen.queryByRole("link", { name: /AI assistant/ })).toBeNull();
+  expect(screen.queryByText("Projects")).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Overview" });
+  fireEvent.click(toggle);
+  screen.getByText("Local guide");
+  fireEvent.click(toggle);
+  expect(screen.queryByText("Local guide")).toBeNull();
+});
+
+test("Markdown permits HTTPS links but no embeds, HTML or unsafe destinations", () => {
+  const bio =
+    "[Map](https://example.org) [bad](javascript:alert) [local](/resume) ![pixel](https://example.org/x) <b>raw</b>";
+  render(<Profile profile={{ ...sample, bio, links: [], actions: [] }} />);
+  expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual([
+    "Map",
+  ]);
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.queryByText(/<b>/)).toBeNull();
+});
+
+const sample: components["schemas"]["PublicProfile"] = {
+  name: "Lake Example",
+  role: "Cartographer",
+  bio: "I map **rivers**.",
+  topics: ["GIS"],
+  links: [{ label: "Atlas", url: "https://example.org/maps" }],
+  accent: "jade",
+  actions: ["chat"],
+};
+
+test("visitors can explore the profile and reach the existing assistant", () => {
+  render(<Profile profile={sample} />);
+  screen.getByRole("heading", { name: sample.name });
+  screen.getByText("GIS");
+  expect(screen.getByText("rivers").tagName).toBe("STRONG");
+  expect(screen.getByRole("link", { name: /Atlas/ }).getAttribute("href")).toBe(
+    "https://example.org/maps",
+  );
+  expect(
+    screen.getByRole("link", { name: /AI assistant/ }).getAttribute("href"),
+  ).toBe("/");
+});
