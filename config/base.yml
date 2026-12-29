@@ -54,6 +54,17 @@ data:
 # === Personalized Information ===
 
 candidate:
+  profile:
+    role: Data engineer
+    bio: I build **data pipelines** that help transit teams track delays and plan more reliable routes.
+    topics: [Python, SQL, Airflow, dbt]
+    links:
+      - label: Portfolio
+        url: https://example.org/transit
+    accent: jade
+    actions: [chat, overview, projects]
+    overview: I turn raw vehicle logs into daily reports for dispatchers.
+    projects: "**Route Watch** maps late arrivals across the network."
   name: "John Doe"
   email: "jhon.doe@example.com"
   linkedin: "https://linkedin.com/in/jhon-doe"

@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.api.routes import router as chat_router
-from app.config import config
+from app.config import PublicProfile, config
 from app.deployment import require_single_worker
 from app.monitoring.chat import ChatMonitoringMiddleware, disabled_receiver
 from app.monitoring.export import ChatReportExporter
@@ -64,6 +64,14 @@ async def index(request: Request) -> HTMLResponse:
             "conversation_max_turns": config.conversation_max_turns,
         },
     )
+
+
+@app.get("/api/v1/profile")
+def public_profile() -> PublicProfile:
+    candidate = config.candidate
+    profile = candidate.profile
+    hidden = {"overview", "projects"}.difference(profile.actions)
+    return PublicProfile(name=candidate.name, **profile.model_dump(exclude=hidden))
 
 
 @app.get("/resume", response_class=FileResponse)
