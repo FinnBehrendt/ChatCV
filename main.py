@@ -38,6 +38,22 @@ app.include_router(chat_router)
 app.add_middleware(ChatMonitoringMiddleware, settings=lambda: config)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+preview = Path("frontend/dist")
+if preview.is_dir():
+    app.mount(
+        "/v2/assets", StaticFiles(directory=preview / "assets"), name="preview-assets"
+    )
+
+
+@app.get("/v2", include_in_schema=False)
+@app.get("/v2/", include_in_schema=False)
+def profile_preview() -> FileResponse:
+    index_file = preview / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(
+            status_code=503, detail="Profile preview has not been built"
+        )
+    return FileResponse(index_file)
 
 
 @app.get("/", response_class=HTMLResponse)

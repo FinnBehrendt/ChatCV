@@ -33,6 +33,12 @@ jobs:
     - name: Security check with bandit
       run: pixi run --locked security
 
+    - name: Install locked frontend dependencies
+      run: pixi run --locked web-install
+
+    - name: Verify OpenAPI types, lint, test, type-check and build the preview
+      run: pixi run --locked web-check
+
     - name: Install headless browser for UI tests
       run: pixi run --locked browser-install-ci
 
@@ -69,4 +75,5 @@ jobs:
         docker run --rm -d --name chatcv-test -p 8000:8000 chatcv:latest
         sleep 10
         curl -f http://localhost:8000/health || exit 1
+        curl -f http://localhost:8000/v2 || exit 1
         docker stop chatcv-test
