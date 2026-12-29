@@ -56,6 +56,15 @@ bandit = "*"
 pre-commit = "*"
 
 [feature.dev.tasks]
+web-install = "npm --prefix frontend ci"
+web-schema = "python -m frontend.schema"
+web-types = { cmd = "npm --prefix frontend run generate", depends-on = ["web-schema"] }
+web-types-check = { cmd = "npm --prefix frontend run generate -- --check", depends-on = ["web-schema"] }
+web-build = "npm --prefix frontend run build"
+web-check = { depends-on = ["web-types-check", "web-lint", "web-test", "web-typecheck", "web-build"] }
+web-test = "npm --prefix frontend test"
+web-lint = "npm --prefix frontend run lint"
+web-typecheck = "npm --prefix frontend run typecheck"
 eval-sweep = "python -m evaluation.sweep --multirun"
 dev = "python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1 --reload"
 test = { cmd = "python -m pytest tests/ -v -m 'not browser'", env = { LANGSMITH_TRACING = "false", ENVIRONMENT = "development" } }
@@ -71,6 +80,9 @@ typecheck = "mypy app/ evaluation/ --ignore-missing-imports"
 security = "bandit -r app/ evaluation/"
 check = { depends-on = ["test", "lint", "format-check", "typecheck", "security"] }
 check-full = { depends-on = ["test-full", "lint", "format-check", "typecheck", "security"] }
+
+[feature.dev.dependencies]
+nodejs = "22.*"
 
 [environments]
 default = { features = ["dev"], solve-group = "chatcv" }

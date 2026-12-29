@@ -60,3 +60,5 @@ Thumbs.db
 # Local planning and agent working notes
 /.codex-local/
 /AGENTS.md
+/frontend/node_modules/
+/frontend/openapi.json
