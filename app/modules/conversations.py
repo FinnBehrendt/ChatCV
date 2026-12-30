@@ -98,6 +98,15 @@ class Conversation:
             if self.id in self.store.reset:
                 raise ConversationReset
             raise ConversationExpired
+        if (
+            row["session"]
+            and not self.store.db.execute(
+                "SELECT 1 FROM sessions WHERE token=? AND expires>?",
+                (row["session"], self.store.now()),
+            ).fetchone()
+        ):
+            self.store.cleanup()
+            raise ConversationExpired
         if row["created"] <= self.store.now() - self.store.retention:
             self.store.cleanup()
             raise ConversationExpired
@@ -239,8 +248,12 @@ class ConversationStore:
         if version == 0:
             self.db.executescript("""
                 BEGIN IMMEDIATE;
+                CREATE TABLE sessions(
+                    token TEXT PRIMARY KEY, invite TEXT NOT NULL, expires REAL NOT NULL
+                );
                 CREATE TABLE chats(
                     id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL,
+                    session TEXT REFERENCES sessions(token) ON DELETE CASCADE,
                     created REAL NOT NULL, updated REAL NOT NULL, revision INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE turns(
@@ -274,17 +287,62 @@ class ConversationStore:
             raise ConversationExpired
         return ids
 
+    def authenticate(self, token: str, invite: str, lifetime: int) -> None:
+        with self.lock:
+            self.cleanup()
+            with self.db:
+                self.db.execute(
+                    "INSERT INTO sessions VALUES(?,?,?)",
+                    (digest(token), digest(invite), self.now() + lifetime),
+                )
+
+    def current(self, token: str, invites: dict) -> str | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT invite FROM sessions WHERE token=? AND expires>?",
+                (digest(token), self.now()),
+            ).fetchone()
+            if row:
+                for code, info in invites.items():
+                    if info.get("active") and digest(code) == row[0]:
+                        return code
+            return None
+
+    def revoke(self, token: str) -> bool:
+        with self.lock, self.db:
+            return (
+                self.db.execute(
+                    "DELETE FROM sessions WHERE token=?", (digest(token),)
+                ).rowcount
+                == 1
+            )
+
     def cleanup(self) -> None:
         with self.lock, self.db:
             now = self.now()
+            self.db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
             self.db.execute(
                 "DELETE FROM chats WHERE updated<=? OR created<=?",
                 (now - self.idle, now - self.retention),
             )
 
-    def create(self, visitor_id: str | None) -> tuple[str, str]:
+    def visitor(self, token: str | None, session: str | None) -> str | None:
+        if not token:
+            return None
+        with self.lock:
+            row = self.db.execute(
+                "SELECT session FROM chats WHERE owner=? LIMIT 1", (digest(token),)
+            ).fetchone()
+            if row and row[0] != (digest(session) if session else None):
+                raise ConversationExpired
+            return token
+
+    def create(
+        self, visitor_id: str | None, session: str | None = None
+    ) -> tuple[str, str]:
         with self.lock:
             self.cleanup()
+            self.visitor(visitor_id, session)
             self._owned(visitor_id)
             if (
                 self.db.execute("SELECT count(*) FROM chats").fetchone()[0]
@@ -295,17 +353,25 @@ class ConversationStore:
             identifier = str(uuid4())
             with self.db:
                 self.db.execute(
-                    "INSERT INTO chats(id,owner,created,updated) VALUES(?,?,?,?)",
-                    (identifier, digest(owner), self.now(), self.now()),
+                    "INSERT INTO chats(id,owner,created,updated,session) VALUES(?,?,?,?,?)",
+                    (
+                        identifier,
+                        digest(owner),
+                        self.now(),
+                        self.now(),
+                        digest(session) if session else None,
+                    ),
                 )
             return owner, identifier
 
-    def open(self, visitor_id: str | None) -> tuple[str, Conversation]:
+    def open(
+        self, visitor_id: str | None, session: str | None = None
+    ) -> tuple[str, Conversation]:
         with self.lock:
             ids = self._owned(visitor_id)
             if visitor_id and ids:
                 return visitor_id, Conversation(self, digest(visitor_id), ids[0])
-            owner, identifier = self.create(visitor_id)
+            owner, identifier = self.create(visitor_id, session)
             return owner, Conversation(self, digest(owner), identifier)
 
     def identifiers(self, visitor_id: str | None) -> list[str]:
@@ -335,6 +401,10 @@ class ConversationStore:
             ids = self._owned(visitor_id)
             return self.resolve(visitor_id, ids[0]).read() if ids else []
 
+    def forget(self, visitor_id: str) -> None:
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM chats WHERE owner=?", (digest(visitor_id),))
+
     def clear(self, visitor_id: str | None, *, current_only: bool = False) -> bool:
         with self.lock, self.db:
             try:
@@ -344,14 +414,17 @@ class ConversationStore:
             if not ids or not visitor_id:
                 return False
             self.reset.update(self.busy.intersection(ids[:1] if current_only else ids))
+            session = self.db.execute(
+                "SELECT session FROM chats WHERE id=?", (ids[0],)
+            ).fetchone()[0]
             self.db.execute("DELETE FROM chats WHERE id=?", (ids[0],))
             if not current_only:
                 self.db.execute(
                     "DELETE FROM chats WHERE owner=?", (digest(visitor_id),)
                 )
             self.db.execute(
-                "INSERT INTO chats(id,owner,created,updated) VALUES(?,?,?,?)",
-                (str(uuid4()), digest(visitor_id), self.now(), self.now()),
+                "INSERT INTO chats(id,owner,created,updated,session) VALUES(?,?,?,?,?)",
+                (str(uuid4()), digest(visitor_id), self.now(), self.now(), session),
             )
             return True
 

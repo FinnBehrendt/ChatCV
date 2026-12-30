@@ -89,7 +89,6 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
     for module in (main, routes, conversations, auth, analytics):
         monkeypatch.setattr(module, "config", settings)
     monkeypatch.setattr(auth, "INVITE_CODES", {})
-    monkeypatch.setattr(auth, "active_sessions", {})
     monkeypatch.setattr(main.app.state, "conversations", None, raising=False)
 
     pipeline = rag_pipeline.ChatRAGPipeline(settings)
@@ -344,7 +343,7 @@ def test_early_http_rejections_and_unhandled_error_are_technical_only(
         auth, "INVITE_CODES", {INVITE: {"active": True, "company": COMPANY}}
     )
     assert client.post("/chat", json={"query": QUESTION}).status_code == 401
-    auth.active_sessions[SESSION] = INVITE
+    main.app.state.conversations.authenticate(SESSION, INVITE, 3600)
     client.cookies.set("session_token", SESSION)
     assert (
         client.post("/chat", json={"other": "sentinel-invalid-body"}).status_code == 422
@@ -360,6 +359,7 @@ def test_early_http_rejections_and_unhandled_error_are_technical_only(
         "conversations",
         conversations.ConversationStore(max_turns=3, idle_seconds=60, capacity=1),
     )
+    main.app.state.conversations.authenticate(SESSION, INVITE, 3600)
     with TestClient(main.app, base_url="http://localhost") as other:
         other.cookies.set("session_token", SESSION)
         assert other.post("/chat/conversation").status_code == 204
