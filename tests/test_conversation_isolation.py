@@ -98,13 +98,17 @@ class ModelServer:
 
     def __init__(self) -> None:
         self.pause_next_answer = False
-        self.answer_requests = 0
+        self.answer_inputs: list[list[dict[str, Any]]] = []
         self.fail_answers = False
         self.answer_override: str | None = None
         self.summary_inputs: list[list[dict[str, Any]]] = []
         self.fail_summaries = False
         self.started = Event()
         self.release = Event()
+
+    @property
+    def answer_requests(self) -> int:
+        return len(self.answer_inputs)
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         messages = (
@@ -124,7 +128,7 @@ class ModelServer:
                 )
         is_answer = any(message["role"] == "system" for message in messages)
         if is_answer:
-            self.answer_requests += 1
+            self.answer_inputs.append(messages)
             if self.fail_answers:
                 return httpx.Response(
                     400, json={"error": {"message": "Synthetic model failure"}}
@@ -1994,13 +1998,25 @@ def test_pending_summary_allows_other_chat_and_discards_after_delete(
     main.config.candidate.profile.actions = ["chat", "summary"]
     identifier = client.post("/api/v1/conversations").json()["id"]
     second = other.post("/api/v1/conversations").json()["id"]
+    # Build with the other visitor's cookies, send through the same ASGI event loop.
+    question = other.build_request(
+        "POST",
+        "/api/v1/messages",
+        json={
+            "action": "question",
+            "conversation_id": second,
+            "client_message_id": "other",
+            "text": "Discuss ALPHA",
+        },
+    )
     model_server.pause_next_answer = True
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(submit_summary, client, identifier)
         try:
             assert model_server.started.wait(timeout=5)
             assert submit_summary(client, identifier).status_code == 409
-            assert ask_v2(other, second, "Discuss ALPHA", "other").status_code == 200
+            assert client.send(question).status_code == 200
+            assert not pending.done()
             assert (
                 client.delete(f"/api/v1/conversations/{identifier}").status_code == 204
             )
@@ -2083,6 +2099,7 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     page.get_by_role("button", name="Projects", exact=True).click()
     expect(page.locator("#details")).to_contain_text("A synthetic project.")
     field = page.get_by_role("textbox", name="Ask the AI assistant")
+    page.get_by_text("Ask about Route Watch ALPHA").click()
     field.fill("Could you summarize this project?")
     page.get_by_role(
         "button", name="Summarize the full profile instead?", exact=True
@@ -2097,7 +2114,11 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     field.fill("Which skills did that mention?")
     page.get_by_role("button", name="Summary", exact=True).click()
     assert not model_server.summary_inputs
-    page.get_by_role("button", name="Generate summary").click()
+    expect(page.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+    expect(page.locator("#details")).to_contain_text("summary of the full profile")
+    with page.expect_request("**/api/v1/messages") as generation:
+        page.get_by_role("button", name="Generate summary").click()
+    assert "project_id" not in generation.value.post_data_json
     expect(
         page.get_by_text("Example Candidate develops Python software.")
     ).to_be_visible()
@@ -2108,7 +2129,12 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     ).to_be_visible()
     field.fill("Which skills did that mention?")
     field.press("Enter")
-    expect(page.get_by_text("Which skills did that mention?")).to_be_visible()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(2)
+    assert model_server.answer_requests == 2
+    assert {
+        "role": "assistant",
+        "content": "Example Candidate develops Python software.",
+    } in model_server.answer_inputs[-1]
     assert len(model_server.summary_inputs) == 1
 
 

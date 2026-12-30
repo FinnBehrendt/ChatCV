@@ -238,7 +238,7 @@ export function Profile({ profile }: { profile: Data }) {
           )}
           {detail === "summary" && canSummarize && (
             <>
-              <p>Generate a professional summary from the candidate’s documents in this conversation?</p>
+              <p>Generate a professional summary of the full profile from the candidate’s documents?</p>
               <button disabled={blocked || sending} onClick={() => {
                 setDetail(null);
                 void send("summary");
