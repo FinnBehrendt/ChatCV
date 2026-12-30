@@ -62,7 +62,7 @@ candidate:
       - label: Portfolio
         url: https://example.org/transit
     accent: jade
-    actions: [chat, overview, projects]
+    actions: [chat, overview, projects, skills, summary]
     overview: I turn raw vehicle logs into daily reports for dispatchers.
     project_options:
       route-watch: Route Watch

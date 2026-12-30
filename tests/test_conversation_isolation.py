@@ -107,34 +107,33 @@ class ModelServer:
         self.release = Event()
 
     def respond(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/chat/completions":
-            messages = json.loads(request.content)["messages"]
-            if any(
-                message["content"].startswith("Summarize candidate documents for")
-                for message in messages
-            ):
-                self.summary_inputs.append(messages)
-                if self.fail_summaries:
-                    return httpx.Response(
-                        400, json={"error": {"message": "Synthetic summary failure"}}
-                    )
-        is_answer = request.url.path == "/v1/chat/completions" and any(
-            message["role"] == "system"
-            for message in json.loads(request.content)["messages"]
+        messages = (
+            json.loads(request.content)["messages"]
+            if request.url.path == "/v1/chat/completions"
+            else []
         )
+        is_summary = any(
+            message["content"].startswith("Summarize candidate documents for")
+            for message in messages
+        )
+        if is_summary:
+            self.summary_inputs.append(messages)
+            if self.fail_summaries:
+                return httpx.Response(
+                    400, json={"error": {"message": "Synthetic summary failure"}}
+                )
+        is_answer = any(message["role"] == "system" for message in messages)
         if is_answer:
             self.answer_requests += 1
             if self.fail_answers:
                 return httpx.Response(
                     400, json={"error": {"message": "Synthetic model failure"}}
                 )
-        if self.pause_next_answer and request.url.path == "/v1/chat/completions":
-            messages = json.loads(request.content)["messages"]
-            if any(message["role"] == "system" for message in messages):
-                self.pause_next_answer = False
-                self.started.set()
-                if not self.release.wait(timeout=10):
-                    raise AssertionError("Test did not release the model response")
+        if self.pause_next_answer and (is_answer or is_summary):
+            self.pause_next_answer = False
+            self.started.set()
+            if not self.release.wait(timeout=10):
+                raise AssertionError("Test did not release the model response")
         response = respond_as_model(request)
         if is_answer and self.answer_override is not None:
             body = response.json()
@@ -1947,7 +1946,7 @@ def preview_app(visitors):
         role="Transit engineer",
         bio="I track network reliability.",
         topics=["Transit", "Python"],
-        actions=["chat", "projects"],
+        actions=["chat", "projects", "skills", "summary"],
         projects="A synthetic project.",
         project_options={"route-watch": "Route Watch ALPHA"},
     )
@@ -1956,6 +1955,73 @@ def preview_app(visitors):
     application.add_api_route("/api/v1/profile", main.public_profile)
     application.add_api_route("/resume", main.download_resume)
     application.mount("/v2/assets", StaticFiles(directory="frontend/dist/assets"))
+
+
+def submit_summary(client, identifier, **options):
+    return client.post(
+        "/api/v1/messages",
+        json={
+            "action": "summary",
+            "conversation_id": identifier,
+            "client_message_id": "summary-1",
+            "style": "bullet",
+            **options,
+        },
+    )
+
+
+def test_summary_rejections_and_provider_failure_leave_no_turn(visitors, model_server):
+    client = visitors[0]
+    profile = main.config.candidate.profile
+    profile.actions = ["chat"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    assert submit_summary(client, identifier).status_code == 403
+    profile.actions = ["chat", "summary"]
+    assert submit_summary(client, identifier, style="unknown").status_code == 422
+    assert submit_summary(client, identifier, project_id="unknown").status_code == 422
+    assert not model_server.summary_inputs
+    model_server.fail_summaries = True
+    assert submit_summary(client, identifier).status_code == 502
+    assert client.get(f"/api/v1/conversations/{identifier}").json()["turns"] == []
+    model_server.fail_summaries = False
+    assert submit_summary(client, identifier).status_code == 200
+
+
+def test_pending_summary_allows_other_chat_and_discards_after_delete(
+    visitors, model_server
+):
+    client, other = visitors
+    main.config.candidate.profile.actions = ["chat", "summary"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    second = other.post("/api/v1/conversations").json()["id"]
+    model_server.pause_next_answer = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(submit_summary, client, identifier)
+        try:
+            assert model_server.started.wait(timeout=5)
+            assert submit_summary(client, identifier).status_code == 409
+            assert ask_v2(other, second, "Discuss ALPHA", "other").status_code == 200
+            assert (
+                client.delete(f"/api/v1/conversations/{identifier}").status_code == 204
+            )
+        finally:
+            model_server.release.set()
+        assert pending.result().status_code == 409
+    assert client.get("/api/v1/conversations").json() == []
+
+
+def test_summary_turn_and_retry(visitors, model_server):
+    client = visitors[0]
+    main.config.candidate.profile.actions = ["chat", "summary"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    response = submit_summary(client, identifier)
+    assert response.status_code == 200, response.text
+    assert response.json()["type"] == "summary"
+    assert client.get(f"/api/v1/conversations/{identifier}").json()["turns"] == [
+        response.json()
+    ]
+    assert submit_summary(client, identifier).status_code == 409
+    assert len(model_server.summary_inputs) == 1
 
 
 def ask_v2(client: TestClient, identifier: str, text: str, key: str, **extra: str):
@@ -2005,6 +2071,45 @@ def test_v2_rejected_questions_explain_the_reason(visitors, model_server):
     assert model_server.answer_requests == 0
     # A rejected attempt leaves its message ID available for the edited question.
     assert ask_v2(client, identifier, "Discuss ALPHA", "example-1").is_success
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_server):
+    page = browser_page
+    page.goto(page.url + "v2")
+    page.get_by_role("button", name="Skills").click(timeout=2500)
+    expect(page.locator("#details")).to_contain_text("Python")
+    page.get_by_role("button", name="Projects", exact=True).click()
+    expect(page.locator("#details")).to_contain_text("A synthetic project.")
+    field = page.get_by_role("textbox", name="Ask the AI assistant")
+    field.fill("Could you summarize this project?")
+    page.get_by_role(
+        "button", name="Summarize the full profile instead?", exact=True
+    ).click(timeout=1500)
+    page.get_by_role("button", name="Cancel").click()
+    field.press("Enter")
+    expect(
+        page.get_by_text("Could you summarize this project?", exact=True)
+    ).to_be_visible()
+    assert model_server.answer_requests == 1
+    assert not model_server.summary_inputs
+    field.fill("Which skills did that mention?")
+    page.get_by_role("button", name="Summary", exact=True).click()
+    assert not model_server.summary_inputs
+    page.get_by_role("button", name="Generate summary").click()
+    expect(
+        page.get_by_text("Example Candidate develops Python software.")
+    ).to_be_visible()
+    expect(field).to_have_value("Which skills did that mention?")
+    page.reload()
+    expect(
+        page.get_by_text("Example Candidate develops Python software.")
+    ).to_be_visible()
+    field.fill("Which skills did that mention?")
+    field.press("Enter")
+    expect(page.get_by_text("Which skills did that mention?")).to_be_visible()
+    assert len(model_server.summary_inputs) == 1
 
 
 @pytest.mark.browser

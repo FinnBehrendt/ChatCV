@@ -42,7 +42,7 @@ export function Profile({ profile }: { profile: Data }) {
   const [dark, setDark] = useState(
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   );
-  const [detail, setDetail] = useState<"overview" | "projects" | null>(null);
+  const [detail, setDetail] = useState<Exclude<Data["actions"][number], "chat"> | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const enabled = profile.actions.includes("chat");
   const {
@@ -60,6 +60,8 @@ export function Profile({ profile }: { profile: Data }) {
     clear,
     notice,
   } = useChat(enabled);
+  const canSummarize = enabled && profile.actions.includes("summary") &&
+    (access === "member" || access === "guest");
   const initials = profile.name
     .split(/\s+/)
     .slice(0, 2)
@@ -209,7 +211,7 @@ export function Profile({ profile }: { profile: Data }) {
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {profile.actions.map(
             (action) =>
-              action !== "chat" && (
+              action !== "chat" && (action !== "summary" || canSummarize) && (
                 <button
                   key={action}
                   aria-expanded={detail === action}
@@ -218,16 +220,32 @@ export function Profile({ profile }: { profile: Data }) {
                 >
                   {action === "overview" ? (
                     <UserRound size={16} aria-hidden />
-                  ) : (
+                  ) : action === "projects" ? (
                     <Folder size={16} aria-hidden />
-                  )}
-                  {action === "overview" ? "Overview" : "Projects"}
+                  ) : null}
+                  {action[0].toUpperCase() + action.slice(1)}
                 </button>
               ),
           )}
         </div>
         <div id="details" aria-live="polite" className="copy mt-4">
-          {detail && <Copy text={profile[detail] ?? ""} />}
+          {(detail === "overview" || detail === "projects") && <Copy text={profile[detail] ?? ""} />}
+          {detail === "skills" && <ul>{profile.topics.map(topic => <li key={topic}>{topic}</li>)}</ul>}
+          {canSummarize && detail !== "summary" && /\b(summarize|summarise|summary)\b/i.test(draft) && (
+            <button onClick={() => setDetail("summary")}>
+              Summarize the full profile instead?
+            </button>
+          )}
+          {detail === "summary" && canSummarize && (
+            <>
+              <p>Generate a professional summary from the candidate’s documents in this conversation?</p>
+              <button disabled={blocked || sending} onClick={() => {
+                setDetail(null);
+                void send("summary");
+              }}>Generate summary</button>
+              <button onClick={() => setDetail(null)}>Cancel</button>
+            </>
+          )}
           {enabled &&
             detail === "projects" &&
             Object.entries(profile.project_options).map(([id, name]) => (

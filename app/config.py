@@ -141,7 +141,7 @@ class Profile(BaseModel):
     links: list[ProfileLink] = []
     photo: SafeUrl | None = None
     accent: Literal["jade", "indigo"] = "jade"
-    actions: list[Literal["chat", "overview", "projects"]] = []
+    actions: list[Literal["chat", "overview", "projects", "skills", "summary"]] = []
     overview: Text | None = None
     projects: Text | None = None
     project_options: dict[ProjectId, Text] = {}
@@ -150,6 +150,10 @@ class Profile(BaseModel):
     def check_actions(self) -> Self:
         if len(set(self.actions)) != len(self.actions):
             raise ValueError("Duplicate profile action")
+        if "summary" in self.actions and "chat" not in self.actions:
+            raise ValueError("Summary requires chat")
+        if "skills" in self.actions and not self.topics:
+            raise ValueError("Skills require profile topics")
         for action in ("overview", "projects"):
             if action in self.actions and not getattr(self, action):
                 raise ValueError(f"Missing content for {action}")

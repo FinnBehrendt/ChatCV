@@ -369,7 +369,7 @@ export interface components {
              * Actions
              * @default []
              */
-            actions: ("chat" | "overview" | "projects")[];
+            actions: ("chat" | "overview" | "projects" | "skills" | "summary")[];
             /** Overview */
             overview?: string | null;
             /** Projects */
@@ -410,6 +410,23 @@ export interface components {
             /** Url */
             url: "/resume" | null;
         };
+        /** Summary */
+        Summary: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "summary";
+            /**
+             * Style
+             * @constant
+             */
+            style: "bullet";
+            /** Conversation Id */
+            conversation_id: string;
+            /** Client Message Id */
+            client_message_id: string;
+        };
         /** Transcript */
         Transcript: {
             /** Id */
@@ -421,9 +438,9 @@ export interface components {
         Turn: {
             /**
              * Type
-             * @constant
+             * @enum {string}
              */
-            type: "answer";
+            type: "answer" | "summary";
             /** Request Id */
             request_id: string;
             /** Client Message Id */
@@ -785,7 +802,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Question"];
+                "application/json": components["schemas"]["Question"] | components["schemas"]["Summary"];
             };
         };
         responses: {

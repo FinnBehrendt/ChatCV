@@ -17,6 +17,14 @@ class Question(BaseModel):
     text: Text = Field(min_length=3)
 
 
+class Summary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["summary"]
+    style: Literal["bullet"]
+    conversation_id: Text
+    client_message_id: Text = Field(max_length=128)
+
+
 class Source(BaseModel):
     label: Literal["Resume", "Candidate notes"]
     url: Literal["/resume"] | None
@@ -40,7 +48,7 @@ def public_sources(documents: list[Document]) -> list[Source]:
 
 
 class Turn(BaseModel):
-    type: Literal["answer"]
+    type: Literal["answer", "summary"]
     request_id: str
     client_message_id: str | None = None
     project_id: ProjectId | None = None

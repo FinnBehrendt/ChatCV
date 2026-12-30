@@ -30,7 +30,7 @@ from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
 )
-from app.modules.messages import Question, Turn
+from app.modules.messages import Question, Summary, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation
@@ -290,7 +290,7 @@ async def _generate(
     user_code: str,
     conversation: Conversation,
     query: str,
-    question: Question | None = None,
+    question: Question | Summary | None = None,
     request_id: str | None = None,
 ) -> dict[str, Any]:
     user_info = get_user_info(user_code)
@@ -316,6 +316,28 @@ async def _generate(
         generation = conversation.reserve_generation(
             question.client_message_id if question else None
         )
+        if isinstance(question, Summary):
+            with generation.running() as revision:
+                summary_data = await run_in_threadpool(
+                    get_auto_summary, question.style, user_metadata=user_metadata
+                )
+                content = summary_data.get("summary_md")
+                if (
+                    "error" in summary_data
+                    or not isinstance(content, str)
+                    or not content.strip()
+                ):
+                    raise HTTPException(502, "Summary unavailable")
+                turn = Turn(
+                    type="summary",
+                    request_id=request_id or str(uuid4()),
+                    client_message_id=question.client_message_id,
+                    question=query,
+                    text=content,
+                    sources=[],
+                )
+                conversation.append_turn(query, turn, revision=revision)
+                return {"completed": True, "turn": turn}
         result = await run_in_threadpool(
             get_chat_completion,
             query,
@@ -406,7 +428,9 @@ async def summary(
     # Prepare user metadata for LangSmith
     user_metadata = {"company": company}
 
-    result = get_auto_summary(style, user_metadata=user_metadata)
+    result = await run_in_threadpool(
+        get_auto_summary, style, user_metadata=user_metadata
+    )
 
     summary_text = result.get("summary_md", "")
 
@@ -572,7 +596,7 @@ def delete_chat(
 async def post_message(
     request: Request,
     response: Response,
-    question: Question,
+    question: Question | Summary,
     conversations: Store,
     visitor: Visitor,
     user_code: str = Depends(_identify_chat_user),
@@ -583,8 +607,17 @@ async def post_message(
         raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
-    query = question.text
-    if question.project_id:
+    if (
+        isinstance(question, Summary)
+        and "summary" not in config.candidate.profile.actions
+    ):
+        raise HTTPException(403, "Summary disabled")
+    query = (
+        question.text
+        if isinstance(question, Question)
+        else "Generate a professional summary"
+    )
+    if isinstance(question, Question) and question.project_id:
         profile = config.candidate.profile
         name = profile.project_options.get(question.project_id)
         if "projects" not in profile.actions or not name:
