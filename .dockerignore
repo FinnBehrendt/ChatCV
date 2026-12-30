@@ -1,5 +1,8 @@
 # Local working notes must not be sent to the builder or copied into images.
 .codex-local
+frontend/node_modules
+frontend/dist
+frontend/openapi.json
 AGENTS.md
 .git
 

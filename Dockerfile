@@ -1,4 +1,11 @@
 # syntax=docker/dockerfile:1.7
+FROM node:22-bookworm-slim AS preview
+WORKDIR /frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM ghcr.io/prefix-dev/pixi:0.64.0 AS build
 
 WORKDIR /app
@@ -37,6 +44,7 @@ COPY app/ ./app/
 COPY config/ ./config/
 COPY static/ ./static/
 COPY templates/ ./templates/
+COPY --from=preview /frontend/dist ./frontend/dist
 COPY main.py ./
 COPY --chown=app:app data/ ./data/
 

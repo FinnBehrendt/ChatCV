@@ -73,6 +73,8 @@ pixi run dev
 | Command | Purpose |
 | --- | --- |
 | `pixi run test` | Run non-browser tests; no browser download required |
+| `pixi run web-install` | Install locked frontend dependencies before running browser tests |
+| `pixi run web-build` | Build the preview for FastAPI |
 | `pixi run browser-install` | Download headless Chromium for UI tests |
 | `pixi run test-browser` | Run only browser tests |
 | `pixi run test-full` | Run all tests, including browser tests |
@@ -104,6 +106,53 @@ dependencies remain on the 0.3-compatible API family used by this application.
 Starlette stays below 1.0 while the app uses the older `TemplateResponse`
 calling convention. These compatibility bounds avoid an API migration as part
 of environment setup.
+
+## Profile preview
+
+The existing chat stays at `/`. Build the preview before starting FastAPI
+or running browser tests. Pixi supplies Node.js for development.
+
+```bash
+pixi install --locked
+pixi run --locked web-install
+pixi run --locked web-build
+pixi run start
+```
+
+Open [the preview](http://127.0.0.1:8000/v2). No model, documents or
+credentials are needed to explore the profile. Stop the server and run
+`ENVIRONMENT=studio pixi run start` to try the second synthetic profile.
+Restart without the override to return to the default. Docker builds the
+preview in a separate stage. Existing installations need no database migration.
+
+Edit `candidate` in your deployment's YAML file under `config/`. Environment
+files override `base.yml` recursively, so review inherited values and replace
+lists with `[]` to clear them. Restart after editing. See `config/studio.yml`
+for a working example. The public endpoint `GET /api/v1/profile` exposes
+`candidate.name` and the following fields from `candidate.profile` even if
+the chat requires an invite.
+
+- Set `role`, `bio`, `topics` and `accent` (`jade` or `indigo`).
+- Use HTTPS URLs without credentials for `photo` and each `links` entry
+  (`label`, `url`). Omit the photo to show initials. External photo hosts
+  receive a request from the visitor's browser.
+- Enable `overview` or `projects` in `actions` and provide matching text.
+  Disabled details return null. These texts and the bio support Markdown
+  paragraphs, emphasis, inline code, bullet lists and HTTPS links.
+  Raw HTML and embedded images are disabled. Keep all copy public.
+- Enable `chat` to link to the existing assistant. Hiding this link does
+  not restrict access to the original page, its contact links or `/resume`.
+
+Run `pixi run web-types` after API changes and commit `frontend/src/api.ts`.
+`pixi run web-check` verifies generated types, lint, components, TypeScript
+and the build. Follow with `pixi run browser-install` and `pixi run check-full`.
+To roll back the preview, redeploy the previous version and restore your
+previous YAML configuration.
+
+For frontend development, run `pixi run dev` and, in a second terminal,
+`pixi run npm --prefix frontend run dev`. Open the Vite URL at `/v2/`.
+Vite forwards the profile API, the original chat page and its requests
+to FastAPI on port 8000.
 
 ## Evaluation
 
@@ -446,12 +495,20 @@ Just open an issue or send a PR. I'm always looking to make this better.
 
 The test suite includes Chromium UI tests against a temporary local app with
 synthetic documents and model responses (no API keys or model server needed).
-Install its headless browser once after installing the Pixi environment:
+From a fresh checkout, install the locked dependencies and headless browser
+before running the full checks:
 
 ```bash
+pixi install --locked
+pixi run --locked web-install
 pixi run --locked browser-install
+pixi run --locked web-check
 pixi run --locked check-full
 ```
+
+The browser test tasks rebuild the preview automatically. For a direct
+pytest invocation, run `pixi run --locked web-build` first. Repeat
+`web-install` after the frontend lockfile changes.
 
 On Linux, use `pixi run --locked browser-install-ci` if browser system libraries
 are also needed (may require administrator access). CI performs this setup and

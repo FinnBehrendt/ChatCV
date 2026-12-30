@@ -1,0 +1,14 @@
+candidate:
+  name: Robin Example
+  email: robin@example.org
+  linkedin: https://example.org/network
+  github: https://example.org/code
+  profile:
+    role: Product designer
+    bio: |
+      I design accessible **maps** for people exploring new cities.
+    topics: [Wayfinding, Research, Prototyping]
+    accent: indigo
+    links: []
+    actions: [overview]
+    overview: I test walking directions with commuters and visitors.

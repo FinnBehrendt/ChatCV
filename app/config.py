@@ -1,10 +1,20 @@
 import os
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings
 
 
@@ -98,10 +108,59 @@ class DataPaths(BaseModel):
     analytics_log_path: str = "data/analytics.log"
 
 
+def validate_https(value: str) -> str:
+    url = HttpUrl(value)
+    if (
+        not value.startswith("https://")
+        or url.username
+        or url.password
+        or "\\" in value
+    ):
+        raise ValueError("Expected an HTTPS URL without credentials")
+    return value
+
+
+SafeUrl = Annotated[str, AfterValidator(validate_https)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class ProfileLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: Text
+    url: SafeUrl
+
+
+class Profile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: str = ""
+    bio: str = ""
+    topics: list[Text] = []
+    links: list[ProfileLink] = []
+    photo: SafeUrl | None = None
+    accent: Literal["jade", "indigo"] = "jade"
+    actions: list[Literal["chat", "overview", "projects"]] = []
+    overview: Text | None = None
+    projects: Text | None = None
+
+    @model_validator(mode="after")
+    def check_actions(self) -> Self:
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("Duplicate profile action")
+        for action in ("overview", "projects"):
+            if action in self.actions and not getattr(self, action):
+                raise ValueError(f"Missing content for {action}")
+        return self
+
+
+class PublicProfile(Profile):
+    name: Text
+
+
 class CandidateConfig(BaseModel):
     """Configuration for candidate information displayed in the application."""
 
-    name: str = "Finn Behrendt"
+    name: Text = "Finn Behrendt"
+    profile: Profile = Profile()
     email: str = "finn.behrendt@example.com"
     linkedin: str = "https://linkedin.com/in/finn-behrendt"
     github: str = "https://github.com/finnbehrendt"

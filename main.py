@@ -7,6 +7,7 @@ conversational experiences using RAG (Retrieval-Augmented Generation).
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.api.routes import router as chat_router
-from app.config import config
+from app.config import PublicProfile, config
 from app.deployment import require_single_worker
 from app.monitoring.chat import ChatMonitoringMiddleware, disabled_receiver
 from app.monitoring.export import ChatReportExporter
@@ -38,6 +39,38 @@ app.include_router(chat_router)
 app.add_middleware(ChatMonitoringMiddleware, settings=lambda: config)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+preview = Path("frontend/dist")
+preview_assets = preview / "assets"
+assets_mounted = preview_assets.is_dir()
+if assets_mounted:
+    app.mount(
+        "/v2/assets", StaticFiles(directory=preview_assets), name="preview-assets"
+    )
+
+
+def preview_ready(index: Path) -> bool:
+    """Check Vite's entry files even if a partial build left stale assets."""
+    if not assets_mounted:
+        return False
+    try:
+        html = index.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    files = re.findall(r'(?:src|href)="/v2/assets/([^"]+)"', html)
+    return any(name.endswith(".js") for name in files) and all(
+        (preview_assets / name).is_file() for name in files
+    )
+
+
+@app.get("/v2", include_in_schema=False)
+@app.get("/v2/", include_in_schema=False)
+def profile_preview() -> FileResponse:
+    index_file = preview / "index.html"
+    if not preview_ready(index_file):
+        raise HTTPException(
+            status_code=503, detail="Profile preview has not been built"
+        )
+    return FileResponse(index_file)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -64,6 +97,14 @@ async def index(request: Request) -> HTMLResponse:
             "conversation_max_turns": config.conversation_max_turns,
         },
     )
+
+
+@app.get("/api/v1/profile")
+def public_profile() -> PublicProfile:
+    candidate = config.candidate
+    profile = candidate.profile
+    hidden = {"overview", "projects"}.difference(profile.actions)
+    return PublicProfile(name=candidate.name, **profile.model_dump(exclude=hidden))
 
 
 @app.get("/resume", response_class=FileResponse)
