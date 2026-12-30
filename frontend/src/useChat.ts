@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { components } from "./api";
+
+type Access = "loading" | "guest" | "member" | "locked";
+type Schema = components["schemas"];
+const chats = "/api/v1/conversations";
+
+async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    cache: "no-store",
+    ...(body !== undefined && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  });
+  if (!response.ok)
+    throw new Error(
+      response.headers.get("X-Conversation-Status") ?? String(response.status),
+    );
+  if (response.status !== 204) return response.json();
+  return undefined as T;
+}
+
+async function current() {
+  const list = await request<Schema["ConversationInfo"][]>(chats);
+  return list[0]?.id;
+}
+
+export function useChat(enabled: boolean) {
+  const [chat, setChat] = useState<Schema["Transcript"]>();
+  const [draft, setDraft] = useState("");
+  const [project, setProject] = useState<string>();
+  const [sending, setSending] = useState(false);
+  const [access, setAccess] = useState<Access>("loading");
+  const [blocked, setBlocked] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const attempt = useRef<Schema["Question"] | undefined>(undefined);
+  const channel = useRef<BroadcastChannel | null>(null);
+  const revision = useRef(0);
+  const reads = useRef(0);
+
+  const reset = useCallback(() => {
+    attempt.current = undefined;
+    revision.current++;
+    reads.current++;
+    setChat(undefined);
+    setProject(undefined);
+    setDraft("");
+    setSending(false);
+    setBlocked(false);
+    setNotice("");
+  }, []);
+
+  const expire = useCallback(() => {
+    attempt.current = undefined;
+    revision.current++;
+    reads.current++;
+    setChat(undefined);
+    setSending(false);
+    setBlocked(false);
+    setNotice("Conversation expired. Review your question and send it again.");
+  }, []);
+
+  const restore = useCallback(async () => {
+    const read = ++reads.current;
+    let checked: Access = "guest";
+    try {
+      const status = await request<{
+        auth_enabled: boolean;
+        authenticated: boolean;
+      }>("/auth/status");
+      if (read !== reads.current) return;
+      if (status.auth_enabled && !status.authenticated) {
+        setChat(undefined);
+        setAccess("locked");
+        return;
+      }
+      checked = status.auth_enabled ? "member" : "guest";
+      const id = await current();
+      const data = id
+        ? await request<Schema["Transcript"]>(chats + "/" + id)
+        : undefined;
+      if (read !== reads.current) return;
+      setAccess(checked);
+      setBlocked(false);
+      setChat(data);
+    } catch (error) {
+      if (read !== reads.current) return;
+      if (error instanceof Error && error.message === "401") {
+        reset();
+        setAccess("locked");
+        return;
+      }
+      if (error instanceof Error && error.message === "expired") {
+        setAccess(checked);
+        expire();
+        channel.current?.postMessage("expired");
+      } else {
+        setBlocked(true);
+        setNotice("Could not load conversation.");
+      }
+    }
+  }, [expire, reset]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void restore();
+    if (typeof BroadcastChannel === "undefined") return;
+    const sync = new BroadcastChannel("chatcv-conversation");
+    channel.current = sync;
+    sync.onmessage = ({ data }) => {
+      if (data === "expired") expire();
+      if (data === "auth") setAccess("loading");
+      if (data === "reset" || data === "auth") reset();
+      void restore();
+    };
+    return () => {
+      reads.current++;
+      sync.close();
+    };
+  }, [enabled, restore, reset, expire]);
+
+  function retry() {
+    setNotice("");
+    void restore();
+  }
+
+  async function authenticate(invite?: string) {
+    try {
+      if (invite === undefined) {
+        await request("/auth/logout", "POST");
+      } else {
+        await request("/auth/login", "POST", { invite_code: invite });
+      }
+      reset();
+      setAccess("loading");
+      channel.current?.postMessage("auth");
+      await restore();
+    } catch (error) {
+      setNotice(
+        error instanceof Error && error.message === "401"
+          ? "Invalid invite code."
+          : "Could not update your session. Try again.",
+      );
+    }
+  }
+
+  async function send() {
+    if (
+      blocked ||
+      sending ||
+      !draft.trim() ||
+      access === "loading" ||
+      access === "locked"
+    )
+      return;
+    if (!navigator.locks) {
+      setNotice("Session setup requires Web Locks over HTTPS or localhost.");
+      return;
+    }
+    const version = revision.current;
+    setSending(true);
+    setNotice("");
+    try {
+      const id =
+        chat?.id ??
+        (await navigator.locks.request("chatcv-visitor-bootstrap", async () => {
+          if (version !== revision.current) return;
+          return (
+            (await current()) ??
+            (await request<Schema["ConversationInfo"]>(chats, "POST")).id
+          );
+        }));
+      if (!id || version !== revision.current) return;
+      reads.current++;
+      setChat((previous) => previous ?? { id, turns: [] });
+      const question: Schema["Question"] = {
+        action: "question",
+        client_message_id: crypto.randomUUID(),
+        conversation_id: id,
+        project_id: project,
+        text: draft.trim(),
+      };
+      const previous = attempt.current;
+      if (
+        previous?.conversation_id === id &&
+        previous.text === question.text &&
+        previous.project_id === project
+      ) {
+        question.client_message_id = previous.client_message_id;
+      }
+      attempt.current = question;
+      try {
+        await request<Schema["Turn"]>("/api/v1/messages", "POST", question);
+      } catch (error) {
+        // The server may have committed the previous attempt before the connection failed.
+        if (!(error instanceof Error && error.message === "duplicate"))
+          throw error;
+      }
+      if (version !== revision.current) return;
+      attempt.current = undefined;
+      setDraft("");
+      channel.current?.postMessage("turn");
+      await restore();
+    } catch (error) {
+      if (version !== revision.current) return;
+      if (error instanceof Error && error.message === "401") {
+        reset();
+        setAccess("locked");
+        return;
+      }
+      if (error instanceof Error && error.message === "expired") {
+        expire();
+        channel.current?.postMessage("expired");
+        return;
+      }
+      setNotice(
+        error instanceof Error && error.message === "busy"
+          ? "Conversation is busy. Wait for the current answer and try again."
+          : "Could not answer. Review your question and try again.",
+      );
+    } finally {
+      if (version === revision.current) setSending(false);
+    }
+  }
+
+  async function clear() {
+    if (!chat) return;
+    try {
+      await request(chats + "/" + chat.id, "DELETE");
+      reset();
+      channel.current?.postMessage("reset");
+    } catch {
+      setNotice("Could not clear the conversation. Try again.");
+    }
+  }
+
+  return {
+    blocked,
+    retry,
+    access,
+    authenticate,
+    chat,
+    draft,
+    setDraft,
+    project,
+    setProject,
+    send,
+    sending,
+    clear,
+    notice,
+  };
+}

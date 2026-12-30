@@ -21,7 +21,11 @@ def test_profile_keyboard(width, scheme, monkeypatch):
         request = route.request
         assert request.method == "GET"
         path = request.url.removeprefix("http://testserver")
-        assert path.startswith("/v2") or path == "/api/v1/profile"
+        assert path.startswith("/v2") or path in {
+            "/api/v1/profile",
+            "/api/v1/conversations",
+            "/auth/status",
+        }
         response = client.get(path)
         route.fulfill(
             status=response.status_code,
