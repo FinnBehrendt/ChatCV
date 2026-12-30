@@ -7,11 +7,12 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic, time
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.config import config
@@ -237,11 +238,31 @@ class ConversationStore:
         self.idle = idle_seconds
         self.retention = retention_seconds
         self.capacity = capacity
-        self.now = time if database else monotonic
+        self.now = lambda: time() if database else monotonic()
         self.lock = threading.RLock()
         self.busy: set[str] = set()
         self.reset: set[str] = set()
+        if database:
+            path = Path(database).resolve()
+            public = [Path("static"), Path("frontend/dist"), Path(config.data.cv_path)]
+            if any(path.is_relative_to(root.resolve()) for root in public):
+                raise ValueError("Keep the conversation database outside public paths")
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.touch(mode=0o600, exist_ok=True)
+            database = str(path)
         self.db = sqlite3.connect(database or ":memory:", check_same_thread=False)
+        try:
+            self._migrate()
+            self.cleanup()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self) -> None:
+        with self.lock:
+            self.db.close()
+
+    def _migrate(self) -> None:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -271,7 +292,6 @@ class ConversationStore:
             """)
         elif version != 1:
             raise ValueError("Unsupported conversation schema")
-        self.cleanup()
 
     def _owned(self, visitor_id: str | None) -> list[str]:
         if visitor_id is None:
@@ -433,9 +453,13 @@ _initialization_lock = threading.Lock()
 
 
 def get_conversation_store(request: Request) -> ConversationStore:
+    return application_store(request.app)
+
+
+def application_store(app: FastAPI) -> ConversationStore:
     """Share state within one application, never between independent test apps."""
     with _initialization_lock:
-        store = getattr(request.app.state, "conversations", None)
+        store = getattr(app.state, "conversations", None)
         if store is None:
             store = ConversationStore(
                 max_turns=config.conversation_max_turns,
@@ -444,5 +468,5 @@ def get_conversation_store(request: Request) -> ConversationStore:
                 database=config.conversation_db,
                 retention_seconds=config.conversation_retention_hours * 3600,
             )
-            request.app.state.conversations = store
+            app.state.conversations = store
     return store

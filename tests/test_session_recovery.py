@@ -95,3 +95,37 @@ def test_expired_session_cannot_commit_pending_turn(site, monkeypatch):
                 ),
                 revision=revision,
             )
+
+
+def test_startup_rejects_newer_schema_without_overwriting(site, monkeypatch):
+    import sqlite3
+
+    import main
+
+    _, path = site
+    monkeypatch.setattr(main.app.state, "conversations", None, raising=False)
+    monkeypatch.setattr(main.config, "monitoring_destination", "off")
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA user_version=99")
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="Unsupported conversation schema"), TestClient(
+        main.app
+    ):
+        pass
+    assert path.read_bytes() == original
+
+
+def test_database_cannot_be_placed_in_public_tree(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    public = tmp_path / "static"
+    public.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(public, target_is_directory=True)
+    with pytest.raises(ValueError, match="public"):
+        conversations.ConversationStore(
+            database=str(alias / "private.sqlite3"),
+            max_turns=3,
+            idle_seconds=60,
+            capacity=2,
+        )
+    assert not list(public.iterdir())

@@ -2,6 +2,7 @@ import asyncio
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -360,7 +361,7 @@ def test_early_http_rejections_and_unhandled_error_are_technical_only(
         conversations.ConversationStore(max_turns=3, idle_seconds=60, capacity=1),
     )
     main.app.state.conversations.authenticate(SESSION, INVITE, 3600)
-    with TestClient(main.app, base_url="http://localhost") as other:
+    with closing(TestClient(main.app, base_url="http://localhost")) as other:
         other.cookies.set("session_token", SESSION)
         assert other.post("/chat/conversation").status_code == 204
         capacity = client.post("/chat", json={"query": QUESTION})
@@ -398,8 +399,8 @@ def test_reset_during_generation_and_parallel_requests(
         return {"answer": ANSWER, "context": []}
 
     pilot.pipeline.qa_chain = RunnableLambda(invoke)
-    with ThreadPoolExecutor() as pool, TestClient(
-        main.app, base_url="http://localhost"
+    with ThreadPoolExecutor() as pool, closing(
+        TestClient(main.app, base_url="http://localhost")
     ) as other:
         pending = pool.submit(
             client.post, "/chat", json={"query": "Pending synthetic question"}

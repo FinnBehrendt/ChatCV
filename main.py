@@ -18,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 from app.api.routes import router as chat_router
 from app.config import PublicProfile, config
 from app.deployment import require_single_worker
+from app.modules.conversations import ConversationStore, application_store
 from app.monitoring.chat import ChatMonitoringMiddleware, disabled_receiver
 from app.monitoring.export import ChatReportExporter
 from app.utils.logging_config import main_logger
@@ -129,6 +130,15 @@ async def health_check() -> dict[str, str]:
     return {"status": "healthy", "service": "ChatCV-OSS"}
 
 
+async def cleanup_conversations(store: ConversationStore) -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(store.cleanup)
+        except Exception:
+            logger.exception("Conversation cleanup failed")
+
+
 @app.on_event("startup")
 async def startup_event() -> None:
     """Handle application startup tasks."""
@@ -153,12 +163,23 @@ async def startup_event() -> None:
             exporter = ChatReportExporter(MlflowChatTraceSink(tracking_uri))
             app.state.chat_report_receiver = exporter
             app.state.chat_report_exporter = exporter
+    store = application_store(app)
+    app.state.conversation_cleanup = asyncio.create_task(cleanup_conversations(store))
     logger.info("ChatCV application startup completed")
 
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
     """Handle application shutdown tasks."""
+    cleanup = getattr(app.state, "conversation_cleanup", None)
+    if cleanup:
+        cleanup.cancel()
+        await asyncio.gather(cleanup, return_exceptions=True)
+        app.state.conversation_cleanup = None
+    store = getattr(app.state, "conversations", None)
+    if store is not None:
+        await asyncio.to_thread(store.close)
+        app.state.conversations = None
     exporter = getattr(app.state, "chat_report_exporter", None)
     if exporter is not None:
         app.state.chat_report_receiver = disabled_receiver

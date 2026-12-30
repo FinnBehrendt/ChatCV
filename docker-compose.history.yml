@@ -1,0 +1,9 @@
+services:
+  chatcv:
+    environment:
+      CONVERSATION_DB: /app/data/history/chat.sqlite3
+    volumes:
+      - history:/app/data/history
+
+volumes:
+  history:

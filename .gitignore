@@ -62,3 +62,7 @@ Thumbs.db
 /AGENTS.md
 /frontend/node_modules/
 /frontend/openapi.json
+
+# Private conversation state and SQLite sidecars
+data/history/
+*.sqlite3*
