@@ -143,6 +143,9 @@ the chat requires an invite.
 - Enable `skills` to show the curated profile topics as a local skill card.
 - Enable `summary` alongside `chat` to offer a confirmed professional summary.
   The preview sends `action: summary` with `style: bullet` to the message API.
+  The shared generator asks for 4–6 concise, evidence-based bullets, or fewer
+  when the documents are sparse. The preview renders Markdown lists without
+  enabling generated links, images or HTML. The model may return plain text.
   Completed summaries count toward the conversation limit and inform follow-ups.
   They and their follow-ups are excluded from live RAG scoring.
 - Enable `chat` to ask questions inline. The new conversation and message

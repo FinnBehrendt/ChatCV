@@ -2038,6 +2038,9 @@ def test_summary_turn_and_retry(visitors, model_server):
     ]
     assert submit_summary(client, identifier).status_code == 409
     assert len(model_server.summary_inputs) == 1
+    prompt = model_server.summary_inputs[0][0]["content"]
+    assert "4-6 concise bullet points" in prompt
+    assert 'Start each item with "- "' in prompt
 
 
 def ask_v2(client: TestClient, identifier: str, text: str, key: str, **extra: str):
