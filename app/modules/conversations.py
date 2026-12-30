@@ -5,6 +5,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from time import monotonic
+from uuid import uuid4
 
 from fastapi import Request
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -166,44 +167,90 @@ class ConversationStore:
         self._capacity = capacity
         self._max_turns = max_turns
         self._idle_seconds = idle_seconds
-        self._conversations: dict[str, Conversation] = {}
+        self._visitors: dict[str, dict[str, Conversation]] = {}
         self._lock = threading.Lock()
+
+    def _owned(self, visitor_id: str | None) -> dict[str, Conversation]:
+        if visitor_id is None:
+            return {}
+        if visitor_id not in self._visitors:
+            raise ConversationExpired
+        return self._visitors[visitor_id]
+
+    def _create(self, visitor_id: str | None) -> tuple[str, str, Conversation]:
+        owned = self._owned(visitor_id)
+        for key, chats in list(self._visitors.items()):
+            for identifier, chat in list(chats.items()):
+                if chat.retire_if_idle():
+                    del chats[identifier]
+            if not chats:
+                del self._visitors[key]
+        if sum(map(len, self._visitors.values())) >= self._capacity:
+            raise ConversationCapacity
+        visitor_id = visitor_id or secrets.token_urlsafe(32)
+        identifier = str(uuid4())
+        conversation = Conversation(
+            max_turns=self._max_turns, idle_seconds=self._idle_seconds
+        )
+        owned[identifier] = conversation
+        self._visitors[visitor_id] = owned
+        return visitor_id, identifier, conversation
+
+    def create(self, visitor_id: str | None) -> tuple[str, str]:
+        # The visitor cookie is issued separately from the public identifier.
+        with self._lock:
+            owner, identifier, _ = self._create(visitor_id)
+            return owner, identifier
 
     def open(self, visitor_id: str | None) -> tuple[str, Conversation]:
         with self._lock:
-            if visitor_id is not None and visitor_id not in self._conversations:
-                # A stale or unrecognized cookie never silently resumes as new.
+            owned = self._owned(visitor_id)
+            if visitor_id and owned:
+                return visitor_id, next(iter(owned.values()))
+            visitor_id, _, conversation = self._create(visitor_id)
+            return visitor_id, conversation
+
+    def identifiers(self, visitor_id: str | None) -> list[str]:
+        with self._lock:
+            owned = self._owned(visitor_id)
+            active = [key for key, chat in owned.items() if not chat.retire_if_idle()]
+            if visitor_id and owned and not active:
+                del self._visitors[visitor_id]
                 raise ConversationExpired
-            if visitor_id is None:
-                self._conversations = {
-                    key: conversation
-                    for key, conversation in self._conversations.items()
-                    if not conversation.retire_if_idle()
-                }
-                if len(self._conversations) >= self._capacity:
-                    raise ConversationCapacity
-                visitor_id = secrets.token_urlsafe(32)
-                self._conversations[visitor_id] = Conversation(
-                    max_turns=self._max_turns, idle_seconds=self._idle_seconds
-                )
-            return visitor_id, self._conversations[visitor_id]
+            return active
+
+    def resolve(self, visitor_id: str | None, identifier: str) -> Conversation:
+        with self._lock:
+            return self._owned(visitor_id)[identifier]
+
+    def delete(self, visitor_id: str | None, identifier: str) -> bool:
+        with self._lock:
+            owned = self._owned(visitor_id)
+            owned.pop(identifier).clear()
+            if not owned and visitor_id:
+                del self._visitors[visitor_id]
+            return not owned
 
     def read(self, visitor_id: str | None) -> list[BaseMessage]:
         """Read existing context without allocating or refreshing a session."""
         with self._lock:
-            conversation = self._conversations.get(visitor_id) if visitor_id else None
-            if visitor_id is not None and conversation is None:
-                raise ConversationExpired
-            return conversation.read() if conversation is not None else []
+            owned = self._owned(visitor_id)
+            return next(iter(owned.values())).read() if owned else []
 
-    def clear(self, visitor_id: str | None) -> bool:
-        """Reset known context and report whether the visitor is still tracked."""
+    def clear(self, visitor_id: str | None, *, current_only: bool = False) -> bool:
+        """Invalidate all contexts when the visitor's identity changes."""
         with self._lock:
-            conversation = self._conversations.get(visitor_id) if visitor_id else None
-            if conversation is not None:
-                conversation.clear()
-                return True
-            return False
+            owned = self._visitors.get(visitor_id) if visitor_id else None
+            if not visitor_id or not owned:
+                return False
+            first = owned.pop(next(iter(owned)))
+            first.clear()
+            if not current_only:
+                for conversation in owned.values():
+                    conversation.clear()
+                owned.clear()
+            self._visitors[visitor_id] = {str(uuid4()): first, **owned}
+            return True
 
 
 _initialization_lock = threading.Lock()

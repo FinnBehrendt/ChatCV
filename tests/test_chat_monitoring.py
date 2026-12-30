@@ -690,3 +690,67 @@ def test_shutdown_is_bounded_even_when_tracker_never_responds(
         # Let the background worker unwind within the test fixture's lifetime.
         if exporter is not None:
             exporter.close()
+
+
+CHATS = "/api/v1/conversations"
+
+
+def test_v2_conversations_belong_to_one_visitor(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    assert client.get(CHATS).json() == []
+    first = client.post(CHATS)
+    assert first.status_code == 201
+    assert first.headers["cache-control"] == "no-store"
+    identifier = first.json()["id"]
+    assert identifier != client.cookies["visitor_session"]
+    second = client.post(CHATS).json()
+    assert second["id"] != identifier
+    assert client.get(CHATS).json() == [{"id": identifier}, {"id": second["id"]}]
+    path = f"{CHATS}/{identifier}"
+    assert client.get(path).json() == {"id": identifier, "turns": []}
+    other = TestClient(main.app, base_url="http://localhost")
+    other.post(CHATS)
+    assert other.get(path).status_code == other.delete(path).status_code == 404
+    assert client.delete(path).status_code == 204
+    assert client.get(path).status_code == 404
+    assert client.get(CHATS).json() == [{"id": second["id"]}]
+
+
+def test_v2_requires_auth_and_enabled_chat(client, pilot, monkeypatch):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    path = f"{CHATS}/{identifier}"
+    monkeypatch.setattr(auth, "INVITE_CODES", {INVITE: {"active": True}})
+    for method, url in [
+        ("post", CHATS),
+        ("get", CHATS),
+        ("get", path),
+        ("delete", path),
+    ]:
+        assert client.request(method, url).status_code == 401
+    assert client.post("/auth/login", json={"invite_code": INVITE}).is_success
+    assert client.get(path).status_code == 404
+    pilot.settings.candidate.profile.actions = []
+    assert client.post(CHATS).status_code == 403
+    assert client.get(CHATS).status_code == 403
+
+
+def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(
+    client, pilot, monkeypatch
+):
+    now = 0
+    monkeypatch.setattr(conversations, "monotonic", lambda: now)
+    pilot.settings.candidate.profile.actions = ["chat"]
+    first = client.post(CHATS).json()["id"]
+    now += pilot.settings.conversation_idle_minutes * 30
+    second = client.post(CHATS).json()["id"]
+    assert client.get(f"{CHATS}/{first}").is_success
+    now *= 2
+    assert client.get(f"{CHATS}/{first}").headers["x-conversation-status"] == "expired"
+    assert client.get(CHATS).json() == [{"id": second}]
+    third = client.post(CHATS).json()["id"]
+    assert client.delete("/chat/conversation").is_success
+    assert client.get(f"{CHATS}/{second}").status_code == 404
+    assert client.get(f"{CHATS}/{third}").is_success
+    client.post("/auth/logout")
+    assert client.get(f"{CHATS}/{third}").status_code == 404

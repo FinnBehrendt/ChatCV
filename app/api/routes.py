@@ -2,6 +2,7 @@ import time
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.auth import (
@@ -215,14 +216,7 @@ async def prepare_conversation(
         conversation.prepare()
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
-    response.set_cookie(
-        key="visitor_session",
-        value=visitor_id,
-        httponly=True,
-        samesite="lax",
-        secure=config.security.secure_cookies
-        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
-    )
+    _set_visitor_cookie(request, response, visitor_id)
 
 
 @router.delete("/chat/conversation", status_code=204)
@@ -233,7 +227,9 @@ async def clear_conversation(
 ) -> Response:
     """Reset only the current visitor's conversation, keeping authentication."""
     response = Response(status_code=204)
-    if not conversations.clear(request.cookies.get("visitor_session")):
+    if not conversations.clear(
+        request.cookies.get("visitor_session"), current_only=True
+    ):
         response.delete_cookie("visitor_session")
     return response
 
@@ -280,14 +276,7 @@ async def chat(
         raise _conversation_capacity_error() from error
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
-    response.set_cookie(
-        key="visitor_session",
-        value=visitor_id,
-        httponly=True,
-        samesite="lax",
-        secure=config.security.secure_cookies
-        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
-    )
+    _set_visitor_cookie(request, response, visitor_id)
 
     api_logger.info(
         "Received chat query from %s, query length: %d", company, len(query)
@@ -462,3 +451,83 @@ async def job_match_endpoint(request: Request, user_code: str = Depends(require_
     except Exception:
         api_logger.exception("Job matching processing error")
         raise HTTPException(status_code=500, detail="Job matching analysis failed")
+
+
+def _set_visitor_cookie(request: Request, response: Response, visitor_id: str) -> None:
+    response.set_cookie(
+        key="visitor_session",
+        value=visitor_id,
+        httponly=True,
+        samesite="lax",
+        secure=config.security.secure_cookies
+        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
+    )
+
+
+class ConversationInfo(BaseModel):
+    id: str
+
+
+class Transcript(ConversationInfo):
+    turns: list[dict]
+
+
+Store = Annotated[ConversationStore, Depends(get_conversation_store)]
+
+
+def _visitor(
+    request: Request, response: Response, user: str = Depends(require_auth)
+) -> str | None:
+    if "chat" not in config.candidate.profile.actions:
+        raise HTTPException(403, "Chat unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    return request.cookies.get("visitor_session")
+
+
+Visitor = Annotated[str | None, Depends(_visitor)]
+
+
+@router.post("/api/v1/conversations", status_code=201)
+def create_chat(
+    request: Request, response: Response, conversations: Store, visitor: Visitor
+) -> ConversationInfo:
+    try:
+        owner, identifier = conversations.create(visitor)
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+    except ConversationCapacity as error:
+        raise _conversation_capacity_error() from error
+    _set_visitor_cookie(request, response, owner)
+    return ConversationInfo(id=identifier)
+
+
+@router.get("/api/v1/conversations")
+def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]:
+    try:
+        return [ConversationInfo(id=i) for i in conversations.identifiers(visitor)]
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+
+
+@router.get("/api/v1/conversations/{identifier}")
+def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transcript:
+    try:
+        conversations.resolve(visitor, identifier).read()
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error() from error
+    return Transcript(id=identifier, turns=[])
+
+
+@router.delete("/api/v1/conversations/{identifier}", status_code=204)
+def delete_chat(
+    identifier: str, conversations: Store, visitor: Visitor, response: Response
+) -> None:
+    try:
+        if conversations.delete(visitor, identifier):
+            response.delete_cookie("visitor_session")
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
