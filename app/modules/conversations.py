@@ -209,7 +209,7 @@ class Conversation:
                     )
                 db.execute(
                     "INSERT INTO turns(chat,created,query,payload) VALUES(?,?,?,?)",
-                    (self.id, now, query, turn.model_dump_json()),
+                    (self.id, time(), query, turn.model_dump_json()),
                 )
                 db.execute("UPDATE chats SET updated=? WHERE id=?", (now, self.id))
                 db.execute(
@@ -254,6 +254,19 @@ class ConversationStore:
         try:
             self._migrate()
             self.cleanup()
+            # Apply a smaller window immediately after a configuration change.
+            with self.db:
+                self.db.execute(
+                    """
+                    DELETE FROM turns WHERE seq IN (
+                        SELECT seq FROM (
+                            SELECT seq, row_number() OVER (PARTITION BY chat ORDER BY seq DESC) AS position
+                            FROM turns
+                        ) WHERE position > ?
+                    )
+                """,
+                    (self.limit,),
+                )
         except BaseException:
             self.db.close()
             raise
@@ -362,6 +375,14 @@ class ConversationStore:
     ) -> tuple[str, str]:
         with self.lock:
             self.cleanup()
+            if (
+                session
+                and not self.db.execute(
+                    "SELECT 1 FROM sessions WHERE token=? AND expires>?",
+                    (digest(session), self.now()),
+                ).fetchone()
+            ):
+                raise ConversationExpired
             self.visitor(visitor_id, session)
             self._owned(visitor_id)
             if (

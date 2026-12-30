@@ -168,6 +168,7 @@ class Clock:
 def clock(monkeypatch: MonkeyPatch) -> Clock:
     source = Clock()
     monkeypatch.setattr(conversations, "monotonic", source)
+    monkeypatch.setattr(conversations, "time", source)
     return source
 
 
@@ -216,7 +217,15 @@ def conversation_capacity(request: FixtureRequest) -> int:
 
 
 @pytest.fixture
+def conversation_database(request: FixtureRequest, tmp_path: Path) -> str:
+    return (
+        str(tmp_path / "synthetic.sqlite3") if getattr(request, "param", False) else ""
+    )
+
+
+@pytest.fixture
 def visitors(
+    conversation_database: str,
     monkeypatch: MonkeyPatch,
     mocker: MockerFixture,
     tmp_path: Path,
@@ -239,6 +248,7 @@ def visitors(
         OPENAI_API_KEY=None,
         LLM_API_KEY=None,
         EMBEDDING_API_KEY=None,
+        conversation_db=conversation_database,
         conversation_max_turns=conversation_max_turns,
         conversation_capacity=conversation_capacity,
         llm=LLMConfig(
@@ -637,6 +647,7 @@ def test_cancelling_a_request_before_worker_start_releases_its_reservation(
     assert follow_up.json()["answer"]["answer"] == "Topics: ALPHA"
 
 
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_anonymous_visitors_keep_independent_follow_up_context(
     visitors: tuple[TestClient, TestClient],
 ) -> None:
@@ -659,6 +670,7 @@ def test_anonymous_visitors_keep_independent_follow_up_context(
 @pytest.mark.parametrize(
     "failure", ["invalid_input", "provider", "rejected_output", "empty_output"]
 )
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_failed_turns_preserve_successful_context_and_allow_a_follow_up(
     visitors: tuple[TestClient, TestClient], model_server: ModelServer, failure: str
 ) -> None:
@@ -948,6 +960,7 @@ def test_explicit_reset_forgets_a_reclaimed_visitor_identity(
     assert old_visitor.post("/chat/conversation").status_code == 503
 
 
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_expiration_discards_a_generation_that_finishes_after_the_idle_deadline(
     visitors: tuple[TestClient, TestClient], clock: Clock, model_server: ModelServer
 ) -> None:
@@ -1102,6 +1115,7 @@ def test_only_successful_login_resets_the_visitors_conversation(
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_logout_resets_only_the_visitors_context_and_discards_a_pending_answer(
     visitors: tuple[TestClient, TestClient],
     model_server: ModelServer,
@@ -1159,6 +1173,7 @@ def test_logout_resets_only_the_visitors_context_and_discards_a_pending_answer(
     assert other_follow_up.json()["answer"]["answer"] == "Topics: BETA"
 
 
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_busy_conversation_rejects_a_second_request_but_not_another_visitor(
     visitors: tuple[TestClient, TestClient], model_server: ModelServer
 ) -> None:
@@ -1973,6 +1988,7 @@ def submit_summary(client, identifier, **options):
     )
 
 
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_summary_rejections_and_provider_failure_leave_no_turn(visitors, model_server):
     client = visitors[0]
     profile = main.config.candidate.profile
@@ -1990,6 +2006,7 @@ def test_summary_rejections_and_provider_failure_leave_no_turn(visitors, model_s
     assert submit_summary(client, identifier).status_code == 200
 
 
+@pytest.mark.parametrize("conversation_database", [False, True], indirect=True)
 def test_pending_summary_allows_other_chat_and_discards_after_delete(
     visitors, model_server
 ):
@@ -2510,6 +2527,7 @@ def test_restart_recovers_completed_turns(visitors, tmp_path, monkeypatch):
     answer = ask_v2(client, identifier, "Discuss ALPHA", "first")
     summary = submit_summary(client, identifier)
     assert answer.status_code == summary.status_code == 200
+    client.app.state.conversations.close()
     del client.app.state.conversations
     assert [item["id"] for item in client.get("/api/v1/conversations").json()] == [
         identifier,
@@ -2527,15 +2545,20 @@ def test_restart_recovers_completed_turns(visitors, tmp_path, monkeypatch):
     )
 
 
-def test_backup_restores_message_identity_and_roles(tmp_path):
+@pytest.mark.parametrize("durable", [True, False])
+def test_completed_messages_have_stable_identity_and_roles(tmp_path, durable):
     import sqlite3
+    from time import time
 
     from app.modules.messages import Turn
 
+    before = time()
     path = tmp_path / "synthetic.db"
     restored = tmp_path / "restored.db"
     options = {"max_turns": 1, "idle_seconds": 60, "capacity": 2}
-    store = conversations.ConversationStore(database=str(path), **options)
+    store = conversations.ConversationStore(
+        database=str(path) if durable else "", **options
+    )
     token, identifier = store.create(None)
     chat = store.resolve(token, identifier)
     with chat.reserve_generation("one").running() as revision:
@@ -2551,18 +2574,24 @@ def test_backup_restores_message_identity_and_roles(tmp_path):
             ),
             revision=revision,
         )
+    assert all(before <= msg.created_at <= time() for msg in chat.messages())
+    messages = chat.messages()
+    store.close()
+    assert [msg.role for msg in messages] == ["user", "assistant"]
+    if not durable:
+        return
     with sqlite3.connect(path) as source, sqlite3.connect(restored) as target:
         source.backup(target)
     assert token.encode() not in restored.read_bytes()
     recovered = conversations.ConversationStore(database=str(restored), **options)
-    messages = recovered.resolve(token, identifier).messages()
+    assert recovered.resolve(token, identifier).messages() == messages
+    recovered.close()
     assert [(m.role, m.content) for m in messages] == [
         ("user", "Synthetic question"),
         ("assistant", "Synthetic result"),
     ]
     assert len({m.id for m in messages}) == 2
     assert all(m.created_at > 0 for m in messages)
-    assert chat.messages() == messages
 
 
 @pytest.mark.parametrize("conversation_max_turns", [1], indirect=True)
@@ -2575,6 +2604,7 @@ def test_retry_after_eviction_never_runs_model_again(
     identifier = client.post("/api/v1/conversations").json()["id"]
     assert ask_v2(client, identifier, "Discuss ALPHA", "first").status_code == 200
     assert ask_v2(client, identifier, "Discuss BETA", "second").status_code == 200
+    client.app.state.conversations.close()
     del client.app.state.conversations
     assert ask_v2(client, identifier, "Discuss ALPHA", "first").status_code == 409
     assert model_server.answer_requests == 2
@@ -2614,3 +2644,22 @@ def test_active_chat_has_absolute_retention_deadline(tmp_path, monkeypatch):
     with pytest.raises(conversations.ConversationExpired):
         fresh.resolve(token, identifier)
     fresh.create(None)
+
+
+def test_lower_limit_applies_before_first_read_after_restart(
+    visitors, monkeypatch, tmp_path
+):
+    client = visitors[0]
+    monkeypatch.setattr(
+        main.config, "conversation_db", str(tmp_path / "window.sqlite3")
+    )
+    for topic in ["ALPHA", "BETA"]:
+        assert (
+            client.post("/chat", json={"query": f"Discuss {topic}"}).status_code == 200
+        )
+    client.app.state.conversations.close()
+    del client.app.state.conversations
+    monkeypatch.setattr(main.config, "conversation_max_turns", 1)
+    assert [
+        item["content"] for item in client.get("/chat/conversation").json()["messages"]
+    ] == ["Discuss BETA", "Topics: ALPHA, BETA"]

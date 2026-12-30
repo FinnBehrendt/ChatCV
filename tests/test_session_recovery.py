@@ -129,3 +129,27 @@ def test_database_cannot_be_placed_in_public_tree(tmp_path, monkeypatch):
             capacity=2,
         )
     assert not list(public.iterdir())
+
+
+def test_memory_default_creates_no_files_and_forgets_visitor_on_restart(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    options = {"max_turns": 1, "idle_seconds": 300, "capacity": 2}
+    store = conversations.ConversationStore(**options)
+    token, identifier = store.create(None)
+    assert store.identifiers(token) == [identifier]
+    store.close()
+    fresh = conversations.ConversationStore(**options)
+    with pytest.raises(conversations.ConversationExpired):
+        fresh.resolve(token, identifier)
+    fresh.close()
+    assert not list(tmp_path.iterdir())
+
+
+def test_revoked_session_cannot_create_chat_after_admission():
+    store = conversations.ConversationStore(max_turns=3, idle_seconds=30, capacity=3)
+    store.authenticate("synthetic-login", "example", 60)
+    store.revoke("synthetic-login")
+    with pytest.raises(conversations.ConversationExpired):
+        store.create(None, "synthetic-login")
