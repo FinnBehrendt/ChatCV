@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from playwright.sync_api import Route, expect, sync_playwright
 
 import main
+from app.auth import auth
 from app.config import load_config
 
 
@@ -13,6 +14,7 @@ from app.config import load_config
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_profile_keyboard(width, scheme, monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setattr(auth, "INVITE_CODES", {})
     monkeypatch.setattr(main, "config", load_config())
     client = TestClient(main.app)
     assert client.get("/v2").status_code == 200
