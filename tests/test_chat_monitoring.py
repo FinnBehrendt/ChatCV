@@ -990,7 +990,10 @@ def test_summary_and_follow_up_are_ineligible_for_live_review(
     assert result.status_code == 200
     assert client.post(MESSAGES, json=question(identifier)).status_code == 200
     assert history == ["Generate a professional summary", "Transit specialist"]
-    assert len(pilot.receiver.reports) == 2
+    assert [(r.outcome, r.selection_reason) for r in pilot.receiver.reports] == [
+        ("completed", "summary"),
+        ("completed", "follow_up"),
+    ]
     assert all(
         not report.selected and report.content is None
         for report in pilot.receiver.reports

@@ -238,6 +238,7 @@ def collect_export(
                 "sampled_out",
                 "follow_up",
                 "project_context",
+                "summary",
                 "ineligible_outcome",
             }
             selections[reason if reason and reason in known_reasons else "unknown"] += 1

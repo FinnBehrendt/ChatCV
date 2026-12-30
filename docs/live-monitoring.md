@@ -117,10 +117,13 @@ stops startup. A configured tracker can be offline at startup. The exporter
 connects on demand and reports failures separately.
 
 Set `MONITORING_SAMPLE_PERCENT` to an integer from 0 to 100. Only a
-completed first turn without a project attachment is eligible for content
-capture and scoring, including an answer that explicitly states an information
-gap. Follow-ups, failed requests and questions with an explicit project
-(`project_context`) have only a technical trace. This keeps incomplete context
+completed RAG question that starts a conversation without a project attachment
+is eligible for content capture and scoring, including an answer that reports
+a gap in the evidence. Follow-ups, failed requests, summaries and questions
+with an explicit project (`project_context`) have only a technical trace.
+The export counts a successful summary as `completed` and records `summary`
+as the selection reason.
+A subsequent question counts as `follow_up`. This keeps incomplete context
 out of the judge input. Reset starts a fresh conversation. The
 ChatCV sample is the only sampling step for the live judge.
 

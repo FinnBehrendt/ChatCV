@@ -337,6 +337,9 @@ async def _generate(
                     sources=[],
                 )
                 conversation.append_turn(query, turn, revision=revision)
+                if observation is not None:
+                    observation.outcome = "completed"
+                    observation.summary = True
                 return {"completed": True, "turn": turn}
         result = await run_in_threadpool(
             get_chat_completion,
