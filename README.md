@@ -193,7 +193,8 @@ the answer.
 ```
 
 The optional `project_id` must match an enabled project. The server adds
-the configured name to the question for retrieval and generation. Removing
+the configured name to the question for retrieval and generation. Input rules
+apply to the visitor's text only, not to that name. Removing
 the project chip stops adding it to new questions. Earlier turns remain in
 context until cleared or aged out. Only `question` is supported. Extra fields
 such as model names, system instructions or file paths are rejected.
@@ -213,10 +214,13 @@ invalidate all chats for that visitor. Each conversation counts toward
 `CONVERSATION_CAPACITY`. A process restart loses this state.
 
 Handle 401 by signing in, 403 as disabled chat, 404 as an unavailable
-conversation and 422 as invalid input. A 409 can indicate a busy, expired
-or reset chat, or a duplicate submission. Check `X-Conversation-Status` and
-reload the conversation after an acknowledged duplicate. A 502 indicates
-an unsuccessful generation or validation and 503 indicates capacity pressure.
+conversation and 422 as invalid input. When a question breaks an input rule
+such as the length limit, the 422 `detail` is a sentence to show the visitor.
+Malformed requests return a list of field errors instead. A 409 can indicate
+a busy, expired or reset chat, or a duplicate submission. Check
+`X-Conversation-Status` and reload the conversation after an acknowledged
+duplicate. A 502 indicates an unsuccessful generation or a rejected answer
+and 503 indicates capacity pressure.
 Retry manually after reviewing the draft. Only completed turns consume a
 client message ID.
 

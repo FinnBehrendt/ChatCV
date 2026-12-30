@@ -38,6 +38,10 @@ except ImportError:
     ReadingTime = MockReadingTime
 
 
+class QueryRejected(ValueError):
+    """The visitor's question failed validation; the message is safe to show."""
+
+
 class QueryValidator:
     """Validates and sanitizes input queries and generated responses."""
 
@@ -68,7 +72,7 @@ class QueryValidator:
             str: Validated and sanitized query string.
 
         Raises:
-            ValueError: If the query fails any validation checks.
+            QueryRejected: If the query fails any validation checks.
         """
         self.logger.debug(f"Validating query input, length: {len(query)}")
 
@@ -112,11 +116,13 @@ class QueryValidator:
             error_message = str(e).lower()
             self.logger.warning(f"Query validation failed: {error_message}")
             if "injection" in error_message:
-                raise ValueError(
+                raise QueryRejected(
                     "Invalid query format detected. Please rephrase your question"
-                )
+                ) from e
             elif any(term in error_message for term in ["profanity", "toxic:"]):
-                raise ValueError("Please rephrase your question professionally")
+                raise QueryRejected(
+                    "Please rephrase your question professionally"
+                ) from e
             elif any(
                 term in error_message
                 for term in [
@@ -125,11 +131,11 @@ class QueryValidator:
                     "please ask questions related to professional qualifications and experience",
                 ]
             ):
-                raise
+                raise QueryRejected(str(e)) from e
             else:
-                raise ValueError(
+                raise QueryRejected(
                     "Unable to process this query. Please rephrase your question"
-                )
+                ) from e
 
     def validate_response_output(self, response: str) -> str:
         """

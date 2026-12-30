@@ -18,7 +18,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 
 from app.config import AppConfig, config, render_chat_system_prompt
 from app.modules.conversations import Conversation, ConversationReset, Generation
-from app.modules.guardrails import QueryValidator
+from app.modules.guardrails import QueryRejected, QueryValidator
 from app.modules.messages import Question, Turn, public_sources
 from app.modules.model_provider import ModelProvider
 from app.modules.vectorstore_provider import DocumentHandler, VectorStoreManager
@@ -164,12 +164,13 @@ class ChatRAGPipeline:
             )
 
             # Add input and output validation
-            input_validator = RunnableLambda(
-                lambda x: {
-                    **x,
-                    "input": self.query_validator.validate_query_input(x["input"]),
-                }
-            )
+            def validate_input(payload: dict[str, Any]) -> dict[str, Any]:
+                # Operator-supplied project names must not trip visitor input rules.
+                visitor_text = payload.get("visitor_text", payload["input"])
+                self.query_validator.validate_query_input(visitor_text)
+                return payload
+
+            input_validator = RunnableLambda(validate_input)
             output_validator = RunnableLambda(
                 lambda x: {
                     **x,
@@ -203,9 +204,13 @@ class ChatRAGPipeline:
             user_metadata (Optional[Dict]): Additional user context
             conversation: Caller-owned context; omitted calls are stateless.
             expected_revision: Context version fixed at request admission.
+            question: Typed submission; its text is validated without added context.
 
         Returns:
             Dict[str, Any]: Response containing answer and sources
+
+        Raises:
+            QueryRejected: If a typed question fails input validation.
         """
         rag_logger.info(f"Processing chat query, length: {len(query)}")
         revision, current_history = (
@@ -225,7 +230,13 @@ class ChatRAGPipeline:
 
         try:
             # Process query through RAG pipeline
-            result = chain.invoke({"input": query, "chat_history": current_history})
+            result = chain.invoke(
+                {
+                    "input": query,
+                    "chat_history": current_history,
+                    "visitor_text": question.text if question else query,
+                }
+            )
 
             if conversation is not None:
                 sources = public_sources(result.get("context", []))
@@ -257,6 +268,8 @@ class ChatRAGPipeline:
             raise
         except ValueError as validation_error:
             rag_logger.warning(f"Query validation failed: {validation_error!s}")
+            if question and isinstance(validation_error, QueryRejected):
+                raise
             return {
                 "answer": {"answer": str(validation_error)},
                 "sources": [],

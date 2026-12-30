@@ -25,6 +25,7 @@ from app.modules.conversations import (
     DuplicateMessage,
     get_conversation_store,
 )
+from app.modules.guardrails import QueryRejected
 from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
@@ -597,8 +598,10 @@ async def post_message(
         )
     except HTTPException:
         raise
+    except QueryRejected as error:
+        raise HTTPException(422, str(error)) from error
     except Exception as error:
-        api_logger.error("Generation unavailable for request %s", request_id)
+        api_logger.exception("Generation unavailable for request %s", request_id)
         raise HTTPException(502, "Assistant temporarily unavailable") from error
     if not result.get("completed"):
         raise HTTPException(

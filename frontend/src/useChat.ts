@@ -4,6 +4,17 @@ import type { components } from "./api";
 type Access = "loading" | "guest" | "member" | "locked";
 type Schema = components["schemas"];
 const chats = "/api/v1/conversations";
+const reviewNotice = (reason: "expired" | "reset") =>
+  `Conversation ${reason}. Review your question and send it again.`;
+
+class RequestError extends Error {
+  constructor(
+    code: string,
+    readonly detail?: string,
+  ) {
+    super(code);
+  }
+}
 
 async function request<T>(
   path: string,
@@ -18,10 +29,18 @@ async function request<T>(
       body: JSON.stringify(body),
     }),
   });
-  if (!response.ok)
-    throw new Error(
+  if (!response.ok) {
+    // Only a rejected question carries a reason written for visitors.
+    // Schema errors use the same status with a list instead of a string.
+    const detail =
+      response.status === 422
+        ? (await response.json().catch(() => undefined))?.detail
+        : undefined;
+    throw new RequestError(
       response.headers.get("X-Conversation-Status") ?? String(response.status),
+      typeof detail === "string" ? detail : undefined,
     );
+  }
   if (response.status !== 204) return response.json();
   return undefined as T;
 }
@@ -45,23 +64,27 @@ export function useChat(enabled: boolean) {
   const revision = useRef(0);
   const reads = useRef(0);
 
-  const discard = useCallback((reason?: "expired" | "reset") => {
+  // A notice keeps the unsent question and project. Without one, wipe them too.
+  const discard = useCallback((keepDraftWith?: string) => {
     attempt.current = undefined;
     revision.current++;
     reads.current++;
     setChat(undefined);
     setSending(false);
     setBlocked(false);
-    if (reason) {
-      setNotice(
-        `Conversation ${reason}. Review your question and send it again.`,
-      );
+    if (keepDraftWith !== undefined) {
+      setNotice(keepDraftWith);
     } else {
       setProject(undefined);
       setDraft("");
       setNotice("");
     }
   }, []);
+
+  const requireLogin = useCallback(() => {
+    discard("Your session ended. Log in again to continue.");
+    setAccess("locked");
+  }, [discard]);
 
   const restore = useCallback(async () => {
     const read = ++reads.current;
@@ -85,24 +108,24 @@ export function useChat(enabled: boolean) {
       if (read !== reads.current) return;
       setAccess(checked);
       setBlocked(false);
-      setChat(data);
+      // An empty conversation has nothing to show, so keep the full profile.
+      setChat(data?.turns.length ? data : undefined);
     } catch (error) {
       if (read !== reads.current) return;
       if (error instanceof Error && error.message === "401") {
-        discard();
-        setAccess("locked");
+        requireLogin();
         return;
       }
       if (error instanceof Error && error.message === "expired") {
         setAccess(checked);
-        discard("expired");
+        discard(reviewNotice("expired"));
         channel.current?.postMessage("expired");
       } else {
         setBlocked(true);
         setNotice("Could not load conversation.");
       }
     }
-  }, [discard]);
+  }, [discard, requireLogin]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -111,9 +134,11 @@ export function useChat(enabled: boolean) {
     const sync = new BroadcastChannel("chatcv-conversation");
     channel.current = sync;
     sync.onmessage = ({ data }) => {
-      if (data === "expired") discard("expired");
-      if (data === "auth") setAccess("loading");
-      if (data === "reset" || data === "auth") discard();
+      if (data === "expired" || data === "reset") discard(reviewNotice(data));
+      if (data === "auth") {
+        setAccess("loading");
+        discard();
+      }
       void restore();
     };
     return () => {
@@ -134,7 +159,8 @@ export function useChat(enabled: boolean) {
       } else {
         await request("/auth/login", "POST", { invite_code: invite });
       }
-      discard();
+      // Logging in may resume a question interrupted by a lost session.
+      discard(invite === undefined ? undefined : "");
       setAccess("loading");
       channel.current?.postMessage("auth");
       await restore();
@@ -207,17 +233,16 @@ export function useChat(enabled: boolean) {
     } catch (error) {
       if (version !== revision.current) return;
       if (error instanceof Error && error.message === "401") {
-        discard();
-        setAccess("locked");
+        requireLogin();
         return;
       }
       if (error instanceof Error && error.message === "expired") {
-        discard("expired");
+        discard(reviewNotice("expired"));
         channel.current?.postMessage("expired");
         return;
       }
       if (error instanceof Error && ["404", "409"].includes(error.message)) {
-        discard("reset");
+        discard(reviewNotice("reset"));
         return;
       }
       if (error instanceof Error && error.message === "capacity") {
@@ -229,7 +254,8 @@ export function useChat(enabled: boolean) {
       setNotice(
         error instanceof Error && error.message === "busy"
           ? "Conversation is busy. Wait for the current answer and try again."
-          : "Could not answer. Review your question and try again.",
+          : ((error instanceof RequestError && error.detail) ||
+              "Could not answer. Review your question and try again."),
       );
     } finally {
       if (version === revision.current) setSending(false);
@@ -240,11 +266,20 @@ export function useChat(enabled: boolean) {
     if (!chat) return;
     try {
       await request(chats + "/" + chat.id, "DELETE");
-      discard();
-      channel.current?.postMessage("reset");
-    } catch {
-      setNotice("Could not clear the conversation. Try again.");
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (code === "401") {
+        requireLogin();
+        return;
+      }
+      // The server already dropped this conversation, so clearing succeeded.
+      if (!["404", "expired"].includes(code)) {
+        setNotice("Could not clear the conversation. Try again.");
+        return;
+      }
     }
+    discard();
+    channel.current?.postMessage("reset");
   }
 
   return {

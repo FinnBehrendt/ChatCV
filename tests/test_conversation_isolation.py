@@ -1958,6 +1958,55 @@ def preview_app(visitors):
     application.mount("/v2/assets", StaticFiles(directory="frontend/dist/assets"))
 
 
+def ask_v2(client: TestClient, identifier: str, text: str, key: str, **extra: str):
+    return client.post(
+        "/api/v1/messages",
+        json={
+            "action": "question",
+            "conversation_id": identifier,
+            "client_message_id": key,
+            "text": text,
+            **extra,
+        },
+    )
+
+
+def test_v2_project_names_are_not_validated_as_visitor_input(visitors, model_server):
+    client = visitors[0]
+    profile = main.config.candidate.profile
+    profile.actions = ["chat", "projects"]
+    profile.project_options = {"sky": "Weather charts"}
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    limit = main.config.security.max_query_length
+    longest = "Discuss ALPHA ".ljust(limit, "x")
+    for key, text in enumerate(["Discuss ALPHA", longest]):
+        result = ask_v2(client, identifier, text, str(key), project_id="sky")
+        assert result.status_code == 200, result.text
+        assert result.json()["question"] == text
+    blocked = ask_v2(client, identifier, "Any sports?", "blocked", project_id="sky")
+    assert blocked.status_code == 422
+    assert model_server.answer_requests == 2
+
+
+def test_v2_rejected_questions_explain_the_reason(visitors, model_server):
+    client = visitors[0]
+    main.config.candidate.profile.actions = ["chat"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    limit = main.config.security.max_query_length
+    for text, reason in [
+        ("x" * (limit + 1), f"Maximum {limit} characters"),
+        ("How is the weather?", "professional qualifications"),
+    ]:
+        result = ask_v2(client, identifier, text, "example-1")
+        assert result.status_code == 422
+        assert reason in result.json()["detail"]
+    path = f"/api/v1/conversations/{identifier}"
+    assert client.get(path).json()["turns"] == []
+    assert model_server.answer_requests == 0
+    # A rejected attempt leaves its message ID available for the edited question.
+    assert ask_v2(client, identifier, "Discuss ALPHA", "example-1").is_success
+
+
 @pytest.mark.browser
 @pytest.mark.usefixtures("preview_app")
 @pytest.mark.parametrize("width", [360, 1280])
@@ -2206,3 +2255,113 @@ def test_v2_stale_tab_recovers_after_deletion_without_broadcast(
     assert model_server.answer_requests == 1
     field.press("Enter")
     expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_rejected_question_shows_the_reason_and_stays_editable(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("How is the weather?")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("professional qualifications")
+    expect(field).to_have_value("How is the weather?")
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("loss", ["restart", "pruned"])
+def test_v2_clear_recovers_when_the_conversation_is_already_gone(
+    browser_page, visitors, clock, loss
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    answer = page.get_by_text("Topics: ALPHA", exact=True)
+    expect(answer).to_be_visible()
+    if loss == "restart":
+        visitors[0].app.state.conversations = None
+    else:
+        clock.advance(main.config.conversation_idle_minutes * 60)
+        listing = page.url.removesuffix("v2") + "api/v1/conversations"
+        assert page.request.get(listing).status == 409
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(answer).to_have_count(0)
+    expect(page.get_by_role("alert")).to_have_count(0)
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_restored_empty_conversation_keeps_the_profile(browser_page, model_server):
+    page = browser_page
+    page.goto(page.url + "v2")
+    model_server.fail_answers = True
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("Could not answer")
+    with page.expect_response("**/api/v1/conversations/*") as restored:
+        page.reload()
+    assert restored.value.json()["turns"] == []
+    expect(page.get_by_text("I track network reliability.")).to_be_visible()
+    expect(page.get_by_role("button", name="Clear conversation")).to_have_count(0)
+    model_server.fail_answers = False
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_remote_clear_keeps_an_unsent_draft_and_project(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = page.context.new_page()
+    other.goto(page.url)
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    other.get_by_role("button", name="Projects").click()
+    other.get_by_text("Ask about Route Watch ALPHA").click()
+    draft = other.get_by_role("textbox")
+    draft.fill("An unsent draft")
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(other.get_by_role("alert")).to_contain_text("reset")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
+    expect(draft).to_have_value("An unsent draft")
+    expect(other.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("browser_page", [True], indirect=True)
+def test_v2_lost_login_keeps_the_draft_but_logout_discards_it(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    code = page.get_by_label("Invite code")
+    code.fill("shared-code")
+    code.press("Enter")
+    field = page.get_by_role("textbox", name="Ask the AI assistant")
+    page.get_by_role("button", name="Projects").click()
+    page.get_by_text("Ask about Route Watch ALPHA").click()
+    field.fill("Discuss BETA")
+    auth.active_sessions.clear()
+    field.press("Enter")
+    expect(code).to_be_visible()
+    expect(page.get_by_role("alert")).to_contain_text("Log in again")
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(field).to_have_value("Discuss BETA")
+    expect(page.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    page.get_by_role("button", name="Log out").click()
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(field).to_have_value("")

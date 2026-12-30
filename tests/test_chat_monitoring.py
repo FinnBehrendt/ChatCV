@@ -26,7 +26,7 @@ import main
 from app.api import routes
 from app.auth import auth
 from app.config import AppConfig
-from app.modules import conversations, rag_pipeline
+from app.modules import conversations, guardrails, rag_pipeline
 from app.monitoring import chat as monitoring
 from app.monitoring import mlflow as live_mlflow
 from app.monitoring.export import ChatReportExporter
@@ -924,8 +924,23 @@ def test_v2_monitoring_correlates_each_attempt_and_samples_only_standalone_quest
         assert reports[0].content.answer == ANSWER
 
 
+def test_v2_rejected_input_is_reported_as_a_validation_error(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+
+    def reject(data):
+        raise guardrails.QueryRejected("Please rephrase your question")
+
+    pilot.pipeline.qa_chain = RunnableLambda(reject)
+    response = client.post(MESSAGES, json=question(identifier))
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Please rephrase your question"}
+    (report,) = pilot.receiver.reports
+    assert report.outcome == "validation_error" and report.content is None
+
+
 def test_v2_unavailable_pipeline_returns_a_correlated_safe_error(
-    client, pilot, monkeypatch
+    client, pilot, monkeypatch, caplog
 ):
     pilot.settings.candidate.profile.actions = ["chat"]
     identifier = client.post(CHATS).json()["id"]
@@ -940,6 +955,8 @@ def test_v2_unavailable_pipeline_returns_a_correlated_safe_error(
     (report,) = pilot.receiver.reports
     assert response.headers["x-request-id"] == report.request_id
     assert report.outcome == "error" and report.content is None
+    (record,) = [r for r in caplog.records if report.request_id in r.getMessage()]
+    assert record.exc_info and record.exc_info[0] is RuntimeError
     assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
 
 
