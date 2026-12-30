@@ -62,7 +62,7 @@ candidate:
       - label: Portfolio
         url: https://example.org/transit
     accent: jade
-    actions: [chat, overview, projects]
+    actions: [chat, overview, projects, skills, summary]
     overview: I turn raw vehicle logs into daily reports for dispatchers.
     project_options:
       route-watch: Route Watch
@@ -123,7 +123,6 @@ summary_prompt_template: |
   - Use clear, concise language
   - Structure the content logically
   - Avoid speculation or embellishment
-  - Aim for 150-300 words
 
 # === JOB MATCHING PROMPTS ===
 job_matching_system_prompt: "You are an expert technical recruiter and career advisor with deep knowledge of software engineering and data science roles."

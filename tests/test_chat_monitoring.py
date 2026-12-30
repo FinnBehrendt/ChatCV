@@ -960,6 +960,46 @@ def test_v2_unavailable_pipeline_returns_a_correlated_safe_error(
     assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
 
 
+def test_summary_and_follow_up_are_ineligible_for_live_review(
+    client, pilot, monkeypatch
+):
+    pilot.settings.candidate.profile.actions = ["chat", "summary"]
+    pilot.settings.monitoring_sample_percent = 100
+    monkeypatch.setattr(
+        routes,
+        "get_auto_summary",
+        lambda *args, **kwargs: {"summary_md": "Transit specialist"},
+    )
+    history = []
+
+    def answer(payload):
+        history.extend(message.content for message in payload["chat_history"])
+        return {**payload, "answer": ANSWER, "context": DOCUMENTS}
+
+    pilot.pipeline.qa_chain = RunnableLambda(answer)
+    identifier = client.post(CHATS).json()["id"]
+    result = client.post(
+        MESSAGES,
+        json={
+            "action": "summary",
+            "conversation_id": identifier,
+            "client_message_id": "brief",
+            "style": "bullet",
+        },
+    )
+    assert result.status_code == 200
+    assert client.post(MESSAGES, json=question(identifier)).status_code == 200
+    assert history == ["Generate a professional summary", "Transit specialist"]
+    assert [(r.outcome, r.selection_reason) for r in pilot.receiver.reports] == [
+        ("completed", "summary"),
+        ("completed", "follow_up"),
+    ]
+    assert all(
+        not report.selected and report.content is None
+        for report in pilot.receiver.reports
+    )
+
+
 def test_v2_contract_requires_request_id_and_errors_keep_it_with_monitoring_off(
     client, pilot
 ):

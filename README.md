@@ -140,6 +140,14 @@ the chat requires an invite.
   Disabled details return null. These texts and the bio support Markdown
   paragraphs, emphasis, inline code, bullet lists and HTTPS links.
   Raw HTML and embedded images are disabled. Keep all copy public.
+- Enable `skills` to show the curated profile topics as a local skill card.
+- Enable `summary` alongside `chat` to offer a confirmed professional summary.
+  The preview sends `action: summary` with `style: bullet` to the message API.
+  The shared generator asks for 4–6 concise, evidence-based bullets, or fewer
+  when the documents are sparse. The preview renders Markdown lists without
+  enabling generated links, images or HTML. The model may return plain text.
+  Completed summaries count toward the conversation limit and inform follow-ups.
+  They and their follow-ups are excluded from live RAG scoring.
 - Enable `chat` to ask questions inline. The new conversation and message
   routes enforce this setting. The original page, its routes and `/resume`
   remain available independently.
@@ -161,7 +169,7 @@ For frontend development, run `pixi run dev` and, in a second terminal,
 Vite forwards the profile API, the original chat page and its requests
 to FastAPI on port 8000.
 
-## Question API
+## Message API
 
 The preview at `/v2` and the original chat at `/` use the same authentication,
 visitor cookie, retrieval pipeline, validation and process-local history.
@@ -175,7 +183,7 @@ ID or a shared invite alone never grants access.
 | `GET /api/v1/conversations` | List this visitor's active IDs in creation order. |
 | `GET /api/v1/conversations/{id}` | Read the bounded list of completed turns, including public sources. |
 | `DELETE /api/v1/conversations/{id}` | Delete that chat and invalidate pending answers (204). |
-| `POST /api/v1/messages` | Submit one question and receive a completed turn. |
+| `POST /api/v1/messages` | Submit a question or confirmed summary and receive a completed turn. |
 
 For example, replace the conversation ID below with the returned `id`.
 Keep the cookie between requests and generate a fresh `client_message_id`
@@ -196,8 +204,23 @@ The optional `project_id` must match an enabled project. The server adds
 the configured name to the question for retrieval and generation. Input rules
 apply to the visitor's text only, not to that name. Removing
 the project chip stops adding it to new questions. Earlier turns remain in
-context until cleared or aged out. Only `question` is supported. Extra fields
-such as model names, system instructions or file paths are rejected.
+context until cleared or aged out. Extra fields such as model names, system
+instructions or file paths are rejected.
+
+For a confirmed summary, send the same two IDs with a fresh message ID for
+each new generation. The request uses the candidate documents directly.
+
+```json
+{
+  "action": "summary",
+  "conversation_id": "id-from-creation",
+  "client_message_id": "example-2",
+  "style": "bullet"
+}
+```
+
+A successful summary returns `type: summary` with an empty source list.
+A failed generation returns 502 and leaves the message ID available for retry.
 
 The answer contains `type`, `request_id`, `client_message_id`, `project_id`,
 `question`, `text` and `sources`. The server also returns the request ID in

@@ -1,3 +1,4 @@
+import Markdown from "react-markdown";
 import type { components } from "./api";
 
 type Profile = components["schemas"]["PublicProfile"];
@@ -18,7 +19,24 @@ export function Transcript({
             <p>{turn.question}</p>
           </div>
           <strong>AI assistant</strong>
-          <p className="mt-1 whitespace-pre-wrap">{turn.text}</p>
+          {turn.type === "summary" ? (
+            <div className="mt-1">
+              <Markdown
+                skipHtml
+                unwrapDisallowed
+                allowedElements={["p", "strong", "em", "code", "ul", "li"]}
+                components={{
+                  ul: ({ children }) => (
+                    <ul className="list-disc space-y-1 pl-5">{children}</ul>
+                  ),
+                }}
+              >
+                {turn.text}
+              </Markdown>
+            </div>
+          ) : (
+            <p className="mt-1 whitespace-pre-wrap">{turn.text}</p>
+          )}
           {turn.sources.length > 0 && (
             <details>
               <summary>Retrieved sources</summary>

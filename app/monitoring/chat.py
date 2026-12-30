@@ -34,7 +34,12 @@ Outcome = Literal[
     "error",
 ]
 SelectionReason = Literal[
-    "selected", "sampled_out", "follow_up", "project_context", "ineligible_outcome"
+    "selected",
+    "sampled_out",
+    "follow_up",
+    "project_context",
+    "summary",
+    "ineligible_outcome",
 ]
 
 
@@ -133,6 +138,7 @@ class ChatObservation:
         self.request_id = request_id
         self.company: str | None = None
         self.outcome: Outcome | None = None
+        self.summary = False
         self.project_context = False
         self.content: Callable[[], ChatContent] | None = None
 
@@ -161,6 +167,8 @@ class ChatObservation:
         content = None
         if outcome != "completed":
             reason = "ineligible_outcome"
+        elif self.summary:
+            reason = "summary"
         elif self.project_context:
             reason = "project_context"
         elif self.content is None:

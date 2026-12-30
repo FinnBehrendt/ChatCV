@@ -59,7 +59,7 @@ export function useChat(enabled: boolean) {
   const [blocked, setBlocked] = useState(false);
   const [notice, setNotice] = useState("");
 
-  const attempt = useRef<Schema["Question"] | undefined>(undefined);
+  const attempt = useRef<Schema["Question"] | Schema["Summary"] | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
   const reads = useRef(0);
@@ -173,11 +173,11 @@ export function useChat(enabled: boolean) {
     }
   }
 
-  async function send() {
+  async function send(action: "question" | "summary" = "question") {
     if (
       blocked ||
       sending ||
-      !draft.trim() ||
+      (action === "question" && !draft.trim()) ||
       access === "loading" ||
       access === "locked"
     )
@@ -202,18 +202,18 @@ export function useChat(enabled: boolean) {
       if (!id || version !== revision.current) return;
       reads.current++;
       setChat((previous) => previous ?? { id, turns: [] });
-      const question: Schema["Question"] = {
-        action: "question",
-        client_message_id: crypto.randomUUID(),
-        conversation_id: id,
-        project_id: project,
-        text: draft.trim(),
-      };
+      const ids = { client_message_id: crypto.randomUUID(), conversation_id: id };
+      const question: Schema["Question"] | Schema["Summary"] =
+        action === "summary"
+          ? { ...ids, action, style: "bullet" }
+          : { ...ids, action, project_id: project, text: draft.trim() };
       const previous = attempt.current;
       if (
         previous?.conversation_id === id &&
-        previous.text === question.text &&
-        previous.project_id === project
+        ((previous.action === "summary" && question.action === "summary" &&
+          previous.style === question.style) ||
+          (previous.action === "question" && question.action === "question" &&
+            previous.text === question.text && previous.project_id === project))
       ) {
         question.client_message_id = previous.client_message_id;
       }
@@ -227,7 +227,7 @@ export function useChat(enabled: boolean) {
       }
       if (version !== revision.current) return;
       attempt.current = undefined;
-      setDraft("");
+      if (action === "question") setDraft("");
       channel.current?.postMessage("turn");
       await restore();
     } catch (error) {

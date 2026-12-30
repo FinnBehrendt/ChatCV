@@ -20,6 +20,12 @@ from app.utils.logging_config import summary_logger
 
 load_dotenv()
 
+BULLET_FORMAT = (
+    "Return only 4-6 concise bullet points, using fewer if evidence is limited. "
+    'Start each item with "- " and keep it to one sentence. '
+    "Do not include a heading, introduction or conclusion."
+)
+
 
 class SummaryGenerator:
     """Generates professional summaries using LLM with thread-safe singleton pattern"""
@@ -71,7 +77,9 @@ class SummaryGenerator:
                 candidate_name=config.candidate.name
             )
 
-            prompt = PromptTemplate.from_template(prompt_template)
+            prompt = PromptTemplate.from_template(
+                prompt_template + "\n\n{format_instructions}"
+            )
             self.summary_chain = create_stuff_documents_chain(
                 llm=self.llm, prompt=prompt
             )
@@ -102,7 +110,12 @@ class SummaryGenerator:
             documents = handler.load_documents()
 
             # Generate summary
-            result = self.summary_chain.invoke({"context": documents})
+            result = self.summary_chain.invoke(
+                {
+                    "context": documents,
+                    "format_instructions": BULLET_FORMAT if style == "bullet" else "",
+                }
+            )
             summary_logger.info(
                 f"Summary generated successfully, length: {len(result)} characters, documents used: {len(documents)}"
             )
