@@ -172,10 +172,10 @@ to FastAPI on port 8000.
 ## Message API
 
 The preview at `/v2` and the original chat at `/` use the same authentication,
-visitor cookie, retrieval pipeline, validation and process-local history.
+visitor cookie, retrieval pipeline, validation and conversation storage.
 When invitations are configured, sign in through `POST /auth/login` first.
-The server derives ownership from the HTTP-only visitor cookie. A conversation
-ID or a shared invite alone never grants access.
+The server checks the HTTP-only visitor cookie and, for invited visitors,
+the owning login session. A conversation ID or a shared invite alone never grants access.
 
 | Method and path | Result |
 | --- | --- |
@@ -230,11 +230,11 @@ to the model. It does not verify each claim. If no recognized passage has
 text, the preview reports missing evidence instead of publishing a generated
 claim. The model can still make mistakes when passages are present.
 
-The API supports separate in-memory conversations. Both browser interfaces
+The API supports multiple conversations per visitor. Both browser interfaces
 use the first active one. Tabs use Web Locks for initial setup and broadcast
 change notifications without sending text or cookies. Login and logout
 invalidate all chats for that visitor. Each conversation counts toward
-`CONVERSATION_CAPACITY`. A process restart loses this state.
+`CONVERSATION_CAPACITY`. The default in-memory store loses this state at restart.
 
 Handle 401 by signing in, 403 as disabled chat, 404 as an unavailable
 conversation and 422 as invalid input. When a question breaks an input rule
@@ -528,12 +528,15 @@ Give specific people access with custom invite codes.
 3. The LLM writes a natural response using that context (and chat history)
 4. Safety filters make sure everything stays professional
 
-Conversation history currently lives in one application process: use one worker,
-without replicas. Reload restores live history; tabs in the same browser profile
-use `BroadcastChannel` change signals to refresh it from the server. Clear and
-successful login/logout reset conversation context. Restarts lose that context;
-resets do not delete external provider records or diagnostic traces. Durable
-storage and shared multi-worker state remain separate follow-ups.
+By default, conversations and logins live in memory and disappear at restart.
+To retain full questions, summaries, answers and public sources across restarts,
+set `CONVERSATION_DB=data/history/chat.sqlite3` locally or use the optional
+`docker-compose.history.yml` override. Read the [storage guide](docs/conversations.md)
+for cookie requirements, privacy, expiry, backup, restore and rollback.
+Both modes require one process with one worker and no replicas. Tabs in the
+same browser profile use `BroadcastChannel` change signals to refresh history.
+Clear and successful login/logout reset context. External provider records
+and diagnostic traces have separate lifecycles.
 
 Pixi and container entrypoints explicitly select `--workers 1`. Startup rejects
 other worker counts in `WEB_CONCURRENCY`, `UVICORN_WORKERS`, recognized CLI worker
@@ -541,7 +544,7 @@ flags and `GUNICORN_CMD_ARGS`. Keep ASGI lifespan enabled. These are practical
 configuration checks, not detection of independently launched replicas: run only
 one application instance. Distributed state remains out of scope.
 
-Compose forwards all three `CONVERSATION_*` settings below. Apply `.env` changes
+Compose forwards the `CONVERSATION_*` settings below. Apply `.env` changes
 with `docker compose up -d` to recreate the app when needed; `restart` alone
 keeps the existing container environment.
 
@@ -556,7 +559,9 @@ for editing or manual retry without changing earlier successful context.
 Idle context expires after 30 minutes (`CONVERSATION_IDLE_MINUTES`, positive
 integer). Successful turns and explicit resets renew the idle period; passive
 reads and cookie preparation do not. Expiry is checked on access and before
-accepting generated answers, not by a background timer. The browser explains
+accepting generated answers. A background sweep runs every minute.
+Even active chats expire after 24 hours by default
+(`CONVERSATION_RETENTION_HOURS`). The browser explains
 the reset and preserves a submitted question for manual resubmission, without
 automatically generating an answer using empty context.
 
