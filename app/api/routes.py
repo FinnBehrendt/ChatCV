@@ -23,6 +23,7 @@ from app.modules.conversations import (
     ConversationReset,
     ConversationStore,
     DuplicateMessage,
+    digest,
     get_conversation_store,
 )
 from app.modules.guardrails import QueryRejected
@@ -62,6 +63,32 @@ def _conversation_capacity_error() -> HTTPException:
     )
 
 
+def _session(request: Request) -> str | None:
+    return request.cookies.get("session_token") if is_auth_enabled() else None
+
+
+def _owner(request: Request) -> str | None:
+    try:
+        return get_conversation_store(request).visitor(
+            request.cookies.get("visitor_session"), _session(request)
+        )
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+
+
+def _end_visit(request: Request, response: Response, store: ConversationStore) -> None:
+    token = request.cookies.get("session_token")
+    if token:
+        logout_user(token, store)
+    try:
+        visitor = store.visitor(request.cookies.get("visitor_session"), None)
+        if visitor:
+            store.forget(visitor)
+    except ConversationExpired:
+        pass
+    response.delete_cookie("visitor_session")
+
+
 @router.post("/auth/login")
 async def login(
     request: Request,
@@ -75,7 +102,7 @@ async def login(
     Sets a secure session cookie upon successful authentication.
     Logs login events and starts a chat session for analytics.
     """
-    session_token = authenticate_with_code(invite_code)
+    session_token = authenticate_with_code(invite_code, conversations)
     user_info = get_user_info(invite_code)
 
     if not session_token:
@@ -83,8 +110,7 @@ async def login(
         api_logger.warning("Login failed: invalid invite code")
         raise HTTPException(status_code=401, detail="Invalid invite code")
 
-    if not conversations.clear(request.cookies.get("visitor_session")):
-        response.delete_cookie("visitor_session")
+    _end_visit(request, response, conversations)
 
     log_login_event(invite_code, user_info.get("company", "Unknown"), True)
     api_logger.info(
@@ -93,7 +119,7 @@ async def login(
 
     # Start chat session in LangSmith
     advanced_analytics.start_chat_session(
-        session_token, invite_code, user_info.get("company", "Unknown")
+        digest(session_token), invite_code, user_info.get("company", "Unknown")
     )
 
     # Set secure cookie using config settings
@@ -133,13 +159,12 @@ async def logout(
 
     Ends the chat session in LangSmith and logs the logout event.
     """
-    if not conversations.clear(request.cookies.get("visitor_session")):
-        response.delete_cookie("visitor_session")
+    _end_visit(request, response, conversations)
     session_token = request.cookies.get("session_token")
     if session_token:
         # End chat session in LangSmith
-        advanced_analytics.end_chat_session(session_token)
-        logout_user(session_token)
+        advanced_analytics.end_chat_session(digest(session_token))
+
         api_logger.info("User logged out")
     else:
         api_logger.info("Logout attempted with no active session token found.")
@@ -186,7 +211,7 @@ async def read_conversation(
     """Return only the current visitor's completed conversation turns."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        messages = conversations.read(request.cookies.get("visitor_session"))
+        messages = conversations.read(_owner(request))
     except ConversationExpired:
         messages = []
         response.headers["X-Conversation-Status"] = "expired"
@@ -209,19 +234,24 @@ async def prepare_conversation(
     user_code: str = Depends(require_auth),
 ) -> None:
     """Establish visitor ownership before a potentially long first generation."""
+    _open_conversation(request, response, conversations)
+
+
+def _open_conversation(
+    request: Request, response: Response, conversations: ConversationStore
+) -> Conversation:
+    visitor = _owner(request)
     try:
-        visitor_id, conversation = conversations.open(
-            request.cookies.get("visitor_session")
-        )
+        visitor_id, conversation = conversations.open(visitor, _session(request))
+        conversation.prepare()
     except ConversationCapacity as error:
         raise _conversation_capacity_error() from error
     except ConversationExpired as error:
-        raise _expired_conversation_error(forget_visitor=True) from error
-    try:
-        conversation.prepare()
-    except ConversationExpired as error:
-        raise _expired_conversation_error() from error
+        raise _expired_conversation_error(
+            forget_visitor=not conversations.has_chats(visitor)
+        ) from error
     _set_visitor_cookie(request, response, visitor_id)
+    return conversation
 
 
 @router.delete("/chat/conversation", status_code=204)
@@ -232,9 +262,7 @@ async def clear_conversation(
 ) -> Response:
     """Reset only the current visitor's conversation, keeping authentication."""
     response = Response(status_code=204)
-    if not conversations.clear(
-        request.cookies.get("visitor_session"), current_only=True
-    ):
+    if not conversations.clear(_owner(request), current_only=True):
         response.delete_cookie("visitor_session")
     return response
 
@@ -266,16 +294,7 @@ async def chat(
 
     Processes the query, logs interaction details, and returns the chat completion result.
     """
-    try:
-        visitor_id, conversation = conversations.open(
-            request.cookies.get("visitor_session")
-        )
-    except ConversationCapacity as error:
-        raise _conversation_capacity_error() from error
-    except ConversationExpired as error:
-        raise _expired_conversation_error(forget_visitor=True) from error
-    _set_visitor_cookie(request, response, visitor_id)
-
+    conversation = _open_conversation(request, response, conversations)
     return await _generate(
         request,
         user_code,
@@ -363,7 +382,10 @@ async def _generate(
             headers={"X-Conversation-Status": "busy"},
         ) from error
     except ConversationExpired as error:
-        raise _expired_conversation_error() from error
+        raise _expired_conversation_error(
+            forget_visitor=question is None
+            and not conversation.store.has_chats(request.cookies.get("visitor_session"))
+        ) from error
     except ConversationReset as error:
         if observation is not None:
             observation.outcome = "reset"
@@ -400,7 +422,7 @@ async def _generate(
                 response=response_text,
                 response_time=response_time,
                 sources=sources,
-                session_token=session_token or "",
+                session_token=digest(session_token) if session_token else "",
                 metadata={"llm_model": "gpt-4o-mini", "pipeline": "RAG"},
             )
         except Exception:
@@ -492,7 +514,7 @@ async def job_match_endpoint(request: Request, user_code: str = Depends(require_
             job_source=analysis_result.get("job_source", "text_input"),
             analysis_text=analysis_result["analysis"],
             response_time=response_time,
-            session_token=session_token or "",
+            session_token=digest(session_token) if session_token else "",
             metadata={"llm_model": "gpt-4o-mini", "pipeline": "JobMatching"},
         )
 
@@ -543,7 +565,7 @@ def _visitor(
     if "chat" not in config.candidate.profile.actions:
         raise HTTPException(403, "Chat unavailable")
     response.headers["Cache-Control"] = "no-store"
-    return request.cookies.get("visitor_session")
+    return _owner(request)
 
 
 Visitor = Annotated[str | None, Depends(_visitor)]
@@ -554,7 +576,7 @@ def create_chat(
     request: Request, response: Response, conversations: Store, visitor: Visitor
 ) -> ConversationInfo:
     try:
-        owner, identifier = conversations.create(visitor)
+        owner, identifier = conversations.create(visitor, _session(request))
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
     except ConversationCapacity as error:

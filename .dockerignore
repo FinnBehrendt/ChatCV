@@ -30,3 +30,7 @@ mlflow.db-*
 mlartifacts
 mlruns
 artifacts/evaluation
+
+# Private conversation state and SQLite sidecars
+data/history/
+*.sqlite3*

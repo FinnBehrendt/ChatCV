@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("persist", [False, True])
 @pytest.mark.parametrize("custom_limits", [False, True])
 def test_compose_forwards_conversation_limits(
-    tmp_path: Path, custom_limits: bool
+    tmp_path: Path, custom_limits: bool, persist: bool
 ) -> None:
     docker = shutil.which("docker")
     if docker is None:
@@ -48,6 +49,11 @@ def test_compose_forwards_conversation_limits(
             str(dotenv),
             "-f",
             str(compose),
+            *(
+                ["-f", str(compose.with_name("docker-compose.history.yml"))]
+                if persist
+                else []
+            ),
             "config",
             "--format",
             "json",
@@ -58,7 +64,17 @@ def test_compose_forwards_conversation_limits(
         check=True,
         timeout=20,
     )
-    resolved = json.loads(result.stdout)["services"]["chatcv"]["environment"]
+    service = json.loads(result.stdout)["services"]["chatcv"]
+    resolved = service["environment"]
+    if persist:
+        assert resolved["CONVERSATION_DB"] == "/app/data/history/chat.sqlite3"
+        assert any(
+            m["source"] == "history" and m["target"] == "/app/data/history"
+            for m in service["volumes"]
+        )
+    else:
+        assert not resolved.get("CONVERSATION_DB")
+        assert not service.get("volumes")
     assert {
         key: resolved.get(key)
         for key in (

@@ -3,15 +3,13 @@ import secrets
 from fastapi import HTTPException, Request
 
 from app.config import config
+from app.modules.conversations import ConversationStore, get_conversation_store
 from app.utils.logging_config import auth_logger
 
 # Load invite codes from configuration and environment variable
 # INVITE_CODES is a dictionary where keys are invite codes and values contain user info and active status
 INVITE_CODES = config.invite_codes
 auth_logger.info(f"Successfully loaded {len(INVITE_CODES)} total invite codes")
-
-# Active sessions mapping session_token to invite_code to track authenticated users
-active_sessions: dict[str, str] = {}  # session_token -> invite_code
 
 
 def is_auth_enabled() -> bool:
@@ -44,7 +42,7 @@ def validate_invite_code(code: str) -> bool:
     return code in INVITE_CODES and INVITE_CODES[code]["active"]
 
 
-def authenticate_with_code(code: str) -> str | None:
+def authenticate_with_code(code: str, store: ConversationStore) -> str | None:
     """
     Authenticate a user by their invite code and create a new session token upon success.
 
@@ -56,7 +54,9 @@ def authenticate_with_code(code: str) -> str | None:
     """
     if validate_invite_code(code):
         session_token = generate_session_token()
-        active_sessions[session_token] = code
+        store.authenticate(
+            session_token, code, config.security.session_timeout_hours * 3600
+        )
         auth_logger.info("Successful authentication for invite code")
         return session_token
     auth_logger.warning("Failed authentication attempt with invalid invite code")
@@ -74,9 +74,10 @@ def get_current_user(request: Request) -> str | None:
         Optional[str]: The invite code associated with the current session, or None if no valid session exists.
     """
     session_token = request.cookies.get("session_token")
-    if session_token and session_token in active_sessions:
-        user_code = active_sessions[session_token]
-        auth_logger.debug("Valid session found for request")
+    if session_token:
+        user_code = get_conversation_store(request).current(session_token, INVITE_CODES)
+        if user_code:
+            auth_logger.debug("Valid session found for request")
         return user_code
     auth_logger.debug("No valid session found in request")
     return None
@@ -128,18 +129,8 @@ def get_user_info(invite_code: str) -> dict:
     return config.invite_codes.get(invite_code, INVITE_CODES.get(invite_code, {}))
 
 
-def logout_user(session_token: str) -> bool:
-    """
-    Log out the user by deleting their session token from active sessions.
-
-    Args:
-        session_token (str): The session token to invalidate.
-
-    Returns:
-        bool: True if logout was successful, False if the session token was invalid.
-    """
-    if session_token in active_sessions:
-        del active_sessions[session_token]
+def logout_user(session_token: str, store: ConversationStore) -> bool:
+    if store.revoke(session_token):
         auth_logger.info("User logged out successfully")
         return True
     auth_logger.warning("Logout attempt with invalid session token")

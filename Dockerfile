@@ -48,7 +48,7 @@ COPY --from=preview /frontend/dist ./frontend/dist
 COPY main.py ./
 COPY --chown=app:app data/ ./data/
 
-RUN mkdir -p /app/logs /app/data/vector_db && \
+RUN mkdir -p /app/logs /app/data/history /app/data/vector_db && \
     chown -R app:app /app/logs /app/data
 
 ENV LOG_DIR=/app/logs

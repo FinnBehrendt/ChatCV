@@ -1,9 +1,16 @@
 import logging
 
-from fastapi import Request
+import pytest
+from fastapi import FastAPI, Request
 from pytest import LogCaptureFixture, MonkeyPatch
 
 from app.auth import auth
+from app.modules.conversations import ConversationStore
+
+
+@pytest.fixture
+def store():
+    return ConversationStore(max_turns=3, idle_seconds=60, capacity=2)
 
 
 def test_generated_session_token_is_not_logged(caplog: LogCaptureFixture) -> None:
@@ -16,53 +23,49 @@ def test_generated_session_token_is_not_logged(caplog: LogCaptureFixture) -> Non
 
 
 def test_valid_invite_code_is_not_logged(
-    caplog: LogCaptureFixture, monkeypatch: MonkeyPatch
+    caplog: LogCaptureFixture, store: ConversationStore, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setattr(auth, "INVITE_CODES", {"valid_test_code": {"active": True}})
-    monkeypatch.setattr(auth, "active_sessions", {})
     secret = "valid_test_code"
     with caplog.at_level(logging.DEBUG, logger="chatcv.auth"):
-        token = auth.authenticate_with_code(code=secret)
+        token = auth.authenticate_with_code(code=secret, store=store)
 
     assert token
     assert isinstance(token, str)
     assert secret not in caplog.text
     assert token not in caplog.text
-    assert auth.active_sessions[token] == secret
+    assert store.current(token, auth.INVITE_CODES) == secret
 
 
 def test_invalid_invite_code_is_not_logged(
-    caplog: LogCaptureFixture, monkeypatch: MonkeyPatch
+    caplog: LogCaptureFixture, store: ConversationStore, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setattr(auth, "INVITE_CODES", {})
-    monkeypatch.setattr(auth, "active_sessions", {})
     secret = "invalid_test_code"
     with caplog.at_level(logging.DEBUG, logger="chatcv.auth"):
-        token = auth.authenticate_with_code(code=secret)
+        token = auth.authenticate_with_code(code=secret, store=store)
 
     assert token is None
     assert secret not in caplog.text
 
 
 def test_current_user_lookup_does_not_log_credentials(
-    caplog: LogCaptureFixture, monkeypatch: MonkeyPatch
+    caplog: LogCaptureFixture, store: ConversationStore, monkeypatch: MonkeyPatch
 ) -> None:
     session_token = "test-current-session-secret"
     invite_code = "test-current-invite-secret"
     other_session_token = "test-other-session-secret"
     other_invite_code = "test-other-invite-secret"
-    monkeypatch.setattr(
-        auth,
-        "active_sessions",
-        {
-            session_token: invite_code,
-            other_session_token: other_invite_code,
-        },
-    )
+    store.authenticate(session_token, invite_code, 60)
+    store.authenticate(other_session_token, other_invite_code, 60)
+    app = FastAPI()
+    app.state.conversations = store
+    monkeypatch.setattr(auth, "INVITE_CODES", {invite_code: {"active": True}})
     # A real request with a synthetic cookie; no server or HTTP client is needed.
     request = Request(
         {
             "type": "http",
+            "app": app,
             "headers": [(b"cookie", f"session_token={session_token}".encode("ascii"))],
         }
     )
@@ -81,26 +84,24 @@ def test_current_user_lookup_does_not_log_credentials(
 
 
 def test_logout_removes_only_its_session_without_logging_credentials(
-    caplog: LogCaptureFixture, monkeypatch: MonkeyPatch
+    caplog: LogCaptureFixture, store: ConversationStore
 ) -> None:
     session_token = "test-logout-session-secret"
     invite_code = "test-logout-invite-secret"
     other_session_token = "test-unaffected-session-secret"
     other_invite_code = "test-unaffected-invite-secret"
-    monkeypatch.setattr(
-        auth,
-        "active_sessions",
-        {
-            session_token: invite_code,
-            other_session_token: other_invite_code,
-        },
-    )
+    store.authenticate(session_token, invite_code, 60)
+    store.authenticate(other_session_token, other_invite_code, 60)
 
     with caplog.at_level(logging.DEBUG, logger="chatcv.auth"):
-        success = auth.logout_user(session_token)
+        success = auth.logout_user(session_token, store)
 
     assert success is True
-    assert auth.active_sessions == {other_session_token: other_invite_code}
+    assert store.current(session_token, {invite_code: {"active": True}}) is None
+    assert (
+        store.current(other_session_token, {other_invite_code: {"active": True}})
+        == other_invite_code
+    )
     for secret in (
         session_token,
         invite_code,
@@ -111,17 +112,17 @@ def test_logout_removes_only_its_session_without_logging_credentials(
 
 
 def test_invalid_logout_preserves_sessions_without_logging_credentials(
-    caplog: LogCaptureFixture, monkeypatch: MonkeyPatch
+    caplog: LogCaptureFixture, store: ConversationStore
 ) -> None:
     invalid_token = "test-invalid-logout-secret"
     active_token = "test-existing-session-secret"
     invite_code = "test-existing-invite-secret"
-    monkeypatch.setattr(auth, "active_sessions", {active_token: invite_code})
+    store.authenticate(active_token, invite_code, 60)
 
     with caplog.at_level(logging.DEBUG, logger="chatcv.auth"):
-        success = auth.logout_user(invalid_token)
+        success = auth.logout_user(invalid_token, store)
 
     assert success is False
-    assert auth.active_sessions == {active_token: invite_code}
+    assert store.current(active_token, {invite_code: {"active": True}}) == invite_code
     for secret in (invalid_token, active_token, invite_code):
         assert secret not in caplog.text

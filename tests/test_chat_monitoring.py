@@ -2,6 +2,7 @@ import asyncio
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -89,7 +90,6 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
     for module in (main, routes, conversations, auth, analytics):
         monkeypatch.setattr(module, "config", settings)
     monkeypatch.setattr(auth, "INVITE_CODES", {})
-    monkeypatch.setattr(auth, "active_sessions", {})
     monkeypatch.setattr(main.app.state, "conversations", None, raising=False)
 
     pipeline = rag_pipeline.ChatRAGPipeline(settings)
@@ -344,7 +344,7 @@ def test_early_http_rejections_and_unhandled_error_are_technical_only(
         auth, "INVITE_CODES", {INVITE: {"active": True, "company": COMPANY}}
     )
     assert client.post("/chat", json={"query": QUESTION}).status_code == 401
-    auth.active_sessions[SESSION] = INVITE
+    main.app.state.conversations.authenticate(SESSION, INVITE, 3600)
     client.cookies.set("session_token", SESSION)
     assert (
         client.post("/chat", json={"other": "sentinel-invalid-body"}).status_code == 422
@@ -360,7 +360,8 @@ def test_early_http_rejections_and_unhandled_error_are_technical_only(
         "conversations",
         conversations.ConversationStore(max_turns=3, idle_seconds=60, capacity=1),
     )
-    with TestClient(main.app, base_url="http://localhost") as other:
+    main.app.state.conversations.authenticate(SESSION, INVITE, 3600)
+    with closing(TestClient(main.app, base_url="http://localhost")) as other:
         other.cookies.set("session_token", SESSION)
         assert other.post("/chat/conversation").status_code == 204
         capacity = client.post("/chat", json={"query": QUESTION})
@@ -398,8 +399,8 @@ def test_reset_during_generation_and_parallel_requests(
         return {"answer": ANSWER, "context": []}
 
     pilot.pipeline.qa_chain = RunnableLambda(invoke)
-    with ThreadPoolExecutor() as pool, TestClient(
-        main.app, base_url="http://localhost"
+    with ThreadPoolExecutor() as pool, closing(
+        TestClient(main.app, base_url="http://localhost")
     ) as other:
         pending = pool.submit(
             client.post, "/chat", json={"query": "Pending synthetic question"}
@@ -742,6 +743,44 @@ def test_v2_requires_auth_and_enabled_chat(client, pilot, monkeypatch):
     pilot.settings.candidate.profile.actions = []
     assert client.post(CHATS).status_code == 403
     assert client.get(CHATS).status_code == 403
+
+
+def test_legacy_clear_keeps_the_replacement_current(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    first = client.post(CHATS).json()["id"]
+    second = client.post(CHATS).json()["id"]
+    answer = client.post(MESSAGES, json=question(second))
+    assert answer.status_code == 200
+    assert client.post("/chat/conversation").status_code == 204
+
+    for _ in range(2):
+        assert client.delete("/chat/conversation").status_code == 204
+        assert client.get("/chat/conversation").json() == {"messages": []}
+        assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+        assert client.get(f"{CHATS}/{second}").json()["turns"] == [answer.json()]
+    assert client.get(f"{CHATS}/{first}").status_code == 404
+
+
+def test_legacy_expiry_requires_retry_without_switching_chats(
+    client, pilot, monkeypatch
+):
+    now = 0
+    monkeypatch.setattr(conversations, "monotonic", lambda: now)
+    pilot.settings.candidate.profile.actions = ["chat"]
+    assert client.post("/chat/conversation").status_code == 204
+    now += pilot.settings.conversation_idle_minutes * 30
+    second = client.post(CHATS).json()["id"]
+    now *= 2
+    assert client.get(CHATS).json() == [{"id": second}]
+
+    expired = client.get("/chat/conversation")
+    assert expired.headers["X-Conversation-Status"] == "expired"
+    assert expired.json() == {"messages": []}
+    rejected = client.post("/chat", json={"query": QUESTION})
+    assert rejected.status_code == 409
+    assert rejected.headers["X-Conversation-Status"] == "expired"
+    assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+    assert client.get(f"{CHATS}/{second}").json()["turns"] == []
 
 
 def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(

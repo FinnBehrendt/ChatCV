@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.api import routes
 from app.auth import auth
+from app.modules.conversations import digest
 from app.utils import analytics
 
 INVITE_CODE = "test-api-invite-secret"
@@ -23,7 +24,6 @@ def api_environment(monkeypatch, mocker, tmp_path, caplog):
     monkeypatch.setattr(
         auth, "INVITE_CODES", {INVITE_CODE: {"active": True, "company": COMPANY}}
     )
-    monkeypatch.setattr(auth, "active_sessions", {})
     monkeypatch.setattr(analytics.config, "invite_codes", {})
     monkeypatch.setattr(analytics.config.data, "analytics_log_path", str(log_path))
     monkeypatch.setattr(analytics.config.logging, "analytics_enabled", True)
@@ -57,8 +57,8 @@ def test_login_does_not_log_credentials(api_environment, caplog):
     assert response.status_code == 200
     assert response.json()["success"] is True
     assert response.cookies["session_token"] == SESSION_TOKEN
-    assert auth.active_sessions[SESSION_TOKEN] == INVITE_CODE
-    assert SESSION_TOKEN in api_environment.recorder.active_chat_runs
+    assert api_environment.client.get("/auth/status").json()["authenticated"]
+    assert digest(SESSION_TOKEN) in api_environment.recorder.active_chat_runs
     assert_no_credentials(api_environment, caplog)
 
 
@@ -68,7 +68,7 @@ def test_failed_login_does_not_log_submitted_code(api_environment, caplog):
     )
 
     assert response.status_code == 401
-    assert not auth.active_sessions
+    assert not api_environment.client.get("/auth/status").json()["authenticated"]
     assert "session_token" not in response.cookies
     assert_no_credentials(api_environment, caplog)
 
@@ -90,8 +90,8 @@ def test_status_and_logout_do_not_log_credentials(api_environment, caplog):
     logout = api_environment.client.post("/auth/logout")
     assert logout.status_code == 200
     assert logout.json()["success"] is True
-    assert SESSION_TOKEN not in auth.active_sessions
-    assert SESSION_TOKEN not in api_environment.recorder.active_chat_runs
+    assert not api_environment.client.get("/auth/status").json()["authenticated"]
+    assert digest(SESSION_TOKEN) not in api_environment.recorder.active_chat_runs
     assert "session_token" not in api_environment.client.cookies
     assert_no_credentials(api_environment, caplog)
 
