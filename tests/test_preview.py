@@ -61,6 +61,13 @@ def test_profile_keyboard(width, scheme, monkeypatch):
                 )
             if name == "Projects":
                 page.keyboard.press("Enter")
-                expect(page.get_by_text("Route Watch")).to_be_visible()
+                expect(page.get_by_text("Route Watch", exact=True)).to_be_visible()
+                page.keyboard.press("Tab")
+                expect(focus).to_have_accessible_name("Ask about Route Watch")
+                page.keyboard.press("Enter")
+                expect(focus).to_have_accessible_name("Ask the AI assistant")
+                expect(
+                    page.get_by_role("button", name="Remove Route Watch")
+                ).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         browser.close()
