@@ -104,6 +104,8 @@ def public_profile() -> PublicProfile:
     candidate = config.candidate
     profile = candidate.profile
     hidden = {"overview", "projects"}.difference(profile.actions)
+    if "projects" in hidden:
+        hidden.add("project_options")
     return PublicProfile(name=candidate.name, **profile.model_dump(exclude=hidden))
 
 

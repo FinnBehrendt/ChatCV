@@ -53,6 +53,7 @@ def test_public_profile_only_exposes_approved_fields(monkeypatch: pytest.MonkeyP
         "accent": "jade",
         "actions": ["chat", "overview", "projects"],
         "overview": "I turn raw vehicle logs into daily reports for dispatchers.",
+        "project_options": {"route-watch": "Route Watch"},
         "projects": "**Route Watch** maps late arrivals across the network.",
     }
 
@@ -84,3 +85,20 @@ def test_invalid_profile_is_rejected(values):
 
     with pytest.raises(ValueError):
         CandidateConfig.model_validate({"profile": values})
+
+
+@pytest.mark.parametrize("options", ["", "    project_options: {}\n"])
+def test_profile_override_does_not_inherit_unrelated_project_ids(
+    tmp_path, monkeypatch, options
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ENVIRONMENT", "demo")
+    Path("config").mkdir()
+    Path("config/base.yml").write_text(
+        "candidate:\n  profile:\n    actions: [chat, projects]\n"
+        "    projects: City maps\n    project_options: {maps: City maps}\n"
+    )
+    Path("config/demo.yml").write_text(
+        "candidate:\n  profile:\n    projects: Weather charts\n" + options
+    )
+    assert load_config().candidate.profile.project_options == {}

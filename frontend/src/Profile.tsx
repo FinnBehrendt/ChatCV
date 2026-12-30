@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { components } from "./api";
+import { useChat } from "./useChat";
+import { Transcript } from "./Transcript";
 import Markdown from "react-markdown";
 import {
   ArrowUpRight,
   MessageSquareText,
-  Sparkles,
+  ArrowUp,
+  X,
   Folder,
   UserRound,
   Moon,
@@ -40,6 +43,23 @@ export function Profile({ profile }: { profile: Data }) {
     () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   );
   const [detail, setDetail] = useState<"overview" | "projects" | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const enabled = profile.actions.includes("chat");
+  const {
+    blocked,
+    retry,
+    access,
+    authenticate,
+    chat,
+    draft,
+    setDraft,
+    project,
+    setProject,
+    sending,
+    send,
+    clear,
+    notice,
+  } = useChat(enabled);
   const initials = profile.name
     .split(/\s+/)
     .slice(0, 2)
@@ -63,6 +83,11 @@ export function Profile({ profile }: { profile: Data }) {
               <ArrowUpRight size={16} aria-hidden />
             </a>
           ))}
+          {enabled && access === "member" && (
+            <button className="px-3" onClick={() => authenticate()}>
+              Log out
+            </button>
+          )}
           <button
             aria-label="Dark mode"
             aria-pressed={dark}
@@ -73,33 +98,113 @@ export function Profile({ profile }: { profile: Data }) {
         </nav>
       </header>
       <main className="m-auto w-full max-w-2xl px-5 py-10 text-center">
-        <div className="avatar mx-auto" aria-hidden>
-          {profile.photo ? (
-            <img src={profile.photo} alt="" />
-          ) : (
-            initials.toLowerCase()
-          )}
-        </div>
-        <h1>{profile.name}</h1>
-        <p className="role mt-2 font-medium">{profile.role}</p>
-        <div className="copy mx-auto my-5 max-w-[48ch]">
-          <Copy text={profile.bio} />
-        </div>
-        <ul className="flex flex-wrap justify-center gap-2">
-          {profile.topics.map((topic) => (
-            <li className="topic" key={topic}>
-              {topic}
-            </li>
-          ))}
-        </ul>
-        {profile.actions.includes("chat") && (
-          <a className="assistant" href="/">
-            <Sparkles size={20} aria-hidden />
-            <span>Ask the AI assistant</span>
-            <span className="send">
-              <ArrowUpRight aria-hidden />
-            </span>
-          </a>
+        {chat ? (
+          <>
+            <div className="mini flex items-center gap-3">
+              <span className="avatar" aria-hidden>
+                {initials.toLowerCase()}
+              </span>
+              <h1>{profile.name}</h1>
+              <button onClick={clear}>Clear conversation</button>
+            </div>
+            <Transcript turns={chat.turns} projects={profile.project_options} />
+          </>
+        ) : (
+          <>
+            <div className="avatar mx-auto" aria-hidden>
+              {profile.photo ? (
+                <img src={profile.photo} alt="" />
+              ) : (
+                initials.toLowerCase()
+              )}
+            </div>
+            <h1>{profile.name}</h1>
+            <p className="role mt-2 font-medium">{profile.role}</p>
+            <div className="copy mx-auto my-5 max-w-[48ch]">
+              <Copy text={profile.bio} />
+            </div>
+            <ul className="flex flex-wrap justify-center gap-2">
+              {profile.topics.map((topic) => (
+                <li className="topic" key={topic}>
+                  {topic}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {enabled && (
+          <>
+            {access === "locked" ? (
+              <form
+                className="assistant"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const data = new FormData(event.currentTarget);
+                  void authenticate(String(data.get("invite")));
+                  event.currentTarget.reset();
+                }}
+              >
+                <input
+                  className="min-w-0 flex-1"
+                  aria-label="Invite code"
+                  type="password"
+                  name="invite"
+                  placeholder="Invite code"
+                  required
+                />
+                <button>Log in</button>
+              </form>
+            ) : (
+              <>
+                {project && (
+                  <button
+                    className="topic mt-5"
+                    aria-label={`Remove ${profile.project_options[project]}`}
+                    onClick={() => {
+                      setProject(undefined);
+                      input.current?.focus();
+                    }}
+                  >
+                    {profile.project_options[project]}{" "}
+                    <X size={16} aria-hidden />
+                  </button>
+                )}
+                <form
+                  className="assistant"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void send();
+                  }}
+                >
+                  <input
+                    ref={input}
+                    className="min-w-0 flex-1"
+                    aria-label="Ask the AI assistant"
+                    placeholder="Ask the AI assistant…"
+                    autoComplete="off"
+                    readOnly={sending}
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                  />
+                  <button
+                    className="send"
+                    aria-label="Send"
+                    disabled={
+                      blocked ||
+                      access === "loading" ||
+                      sending ||
+                      !draft.trim()
+                    }
+                  >
+                    <ArrowUp aria-hidden />
+                  </button>
+                </form>
+              </>
+            )}
+            {sending && <p role="status">Looking through the documents…</p>}
+            {notice && <p role="alert">{notice}</p>}
+            {blocked && <button onClick={retry}>Retry</button>}
+          </>
         )}
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {profile.actions.map(
@@ -123,13 +228,28 @@ export function Profile({ profile }: { profile: Data }) {
         </div>
         <div id="details" aria-live="polite" className="copy mt-4">
           {detail && <Copy text={profile[detail] ?? ""} />}
+          {enabled &&
+            detail === "projects" &&
+            Object.entries(profile.project_options).map(([id, name]) => (
+              <button
+                className="mt-2 mx-1"
+                key={id}
+                onClick={() => {
+                  setProject(id);
+                  setDetail(null);
+                  input.current?.focus();
+                }}
+              >
+                Ask about {name}
+              </button>
+            ))}
         </div>
       </main>
       <footer className="flex justify-between gap-3">
         <span>ChatCV · Profile preview</span>
         <span>
           {profile.actions.includes("chat")
-            ? "Chat opens on the main page"
+            ? "AI answers can be incomplete"
             : "Chat unavailable"}
         </span>
       </footer>

@@ -234,7 +234,12 @@ def collect_export(
         outcomes[tags["chatcv.outcome"]] += 1
         reason = tags.get("chatcv.selection_reason")
         if tags.get("chatcv.selected") != "true":
-            known_reasons = {"sampled_out", "follow_up", "ineligible_outcome"}
+            known_reasons = {
+                "sampled_out",
+                "follow_up",
+                "project_context",
+                "ineligible_outcome",
+            }
             selections[reason if reason and reason in known_reasons else "unknown"] += 1
             continue
         selections["selected"] += 1

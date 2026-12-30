@@ -21,7 +21,11 @@ def test_profile_keyboard(width, scheme, monkeypatch):
         request = route.request
         assert request.method == "GET"
         path = request.url.removeprefix("http://testserver")
-        assert path.startswith("/v2") or path == "/api/v1/profile"
+        assert path.startswith("/v2") or path in {
+            "/api/v1/profile",
+            "/api/v1/conversations",
+            "/auth/status",
+        }
         response = client.get(path)
         route.fulfill(
             status=response.status_code,
@@ -57,6 +61,13 @@ def test_profile_keyboard(width, scheme, monkeypatch):
                 )
             if name == "Projects":
                 page.keyboard.press("Enter")
-                expect(page.get_by_text("Route Watch")).to_be_visible()
+                expect(page.get_by_text("Route Watch", exact=True)).to_be_visible()
+                page.keyboard.press("Tab")
+                expect(focus).to_have_accessible_name("Ask about Route Watch")
+                page.keyboard.press("Enter")
+                expect(focus).to_have_accessible_name("Ask the AI assistant")
+                expect(
+                    page.get_by_role("button", name="Remove Route Watch")
+                ).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         browser.close()

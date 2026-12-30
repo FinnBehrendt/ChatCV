@@ -130,6 +130,9 @@ class ProfileLink(BaseModel):
     url: SafeUrl
 
 
+ProjectId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: str = ""
@@ -141,6 +144,7 @@ class Profile(BaseModel):
     actions: list[Literal["chat", "overview", "projects"]] = []
     overview: Text | None = None
     projects: Text | None = None
+    project_options: dict[ProjectId, Text] = {}
 
     @model_validator(mode="after")
     def check_actions(self) -> Self:
@@ -284,7 +288,15 @@ def load_config() -> AppConfig:
     if override.exists():
         with open(override, "r") as f:
             override_data = yaml.safe_load(f) or {}
-            merged_data = deep_merge(merged_data, override_data)
+        # A replacement project catalog must not keep selectable IDs from the demo.
+        profile = override_data.get("candidate", {}).get("profile", {})
+        if isinstance(profile, dict) and {"projects", "project_options"}.intersection(
+            profile
+        ):
+            merged_data.get("candidate", {}).get("profile", {}).pop(
+                "project_options", None
+            )
+        merged_data = deep_merge(merged_data, override_data)
 
     # Flat model variables documented in .env.example must override nested YAML.
     # Reading .env does not export credentials into the process environment.

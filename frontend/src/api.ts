@@ -165,6 +165,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Chats */
+        get: operations["list_chats_api_v1_conversations_get"];
+        put?: never;
+        /** Create Chat */
+        post: operations["create_chat_api_v1_conversations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Chat */
+        get: operations["read_chat_api_v1_conversations__identifier__get"];
+        put?: never;
+        post?: never;
+        /** Delete Chat */
+        delete: operations["delete_chat_api_v1_conversations__identifier__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Message */
+        post: operations["post_message_api_v1_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/": {
         parameters: {
             query?: never;
@@ -265,6 +318,11 @@ export interface components {
             /** Invite Code */
             invite_code: string;
         };
+        /** ConversationInfo */
+        ConversationInfo: {
+            /** Id */
+            id: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -316,8 +374,68 @@ export interface components {
             overview?: string | null;
             /** Projects */
             projects?: string | null;
+            /**
+             * Project Options
+             * @default {}
+             */
+            project_options: {
+                [key: string]: string;
+            };
             /** Name */
             name: string;
+        };
+        /** Question */
+        Question: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "question";
+            /** Project Id */
+            project_id?: string | null;
+            /** Conversation Id */
+            conversation_id: string;
+            /** Client Message Id */
+            client_message_id: string;
+            /** Text */
+            text: string;
+        };
+        /** Source */
+        Source: {
+            /**
+             * Label
+             * @enum {string}
+             */
+            label: "Resume" | "Candidate notes";
+            /** Url */
+            url: "/resume" | null;
+        };
+        /** Transcript */
+        Transcript: {
+            /** Id */
+            id: string;
+            /** Turns */
+            turns: components["schemas"]["Turn"][];
+        };
+        /** Turn */
+        Turn: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "answer";
+            /** Request Id */
+            request_id: string;
+            /** Client Message Id */
+            client_message_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Question */
+            question: string;
+            /** Text */
+            text: string;
+            /** Sources */
+            sources: components["schemas"]["Source"][];
         };
         /** ValidationError */
         ValidationError: {
@@ -554,6 +672,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_chats_api_v1_conversations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationInfo"][];
+                };
+            };
+        };
+    };
+    create_chat_api_v1_conversations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationInfo"];
+                };
+            };
+        };
+    };
+    read_chat_api_v1_conversations__identifier__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transcript"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_chat_api_v1_conversations__identifier__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_message_api_v1_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Question"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

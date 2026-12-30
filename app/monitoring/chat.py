@@ -14,6 +14,7 @@ from uuid import uuid4
 from langchain_core.documents import Document
 from langsmith import tracing_context
 from starlette._utils import get_route_path
+from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -32,7 +33,9 @@ Outcome = Literal[
     "aborted",
     "error",
 ]
-SelectionReason = Literal["selected", "sampled_out", "follow_up", "ineligible_outcome"]
+SelectionReason = Literal[
+    "selected", "sampled_out", "follow_up", "project_context", "ineligible_outcome"
+]
 
 
 @dataclass(frozen=True)
@@ -123,23 +126,30 @@ def _select_content(question: str, result: dict[str, Any]) -> ChatContent:
 class ChatObservation:
     """Request-local state shared with the route until the HTTP outcome is known."""
 
-    def __init__(self) -> None:
+    def __init__(self, request_id: str) -> None:
         self.started_at = datetime.now(UTC)
         self.started = monotonic()
         self.response_finished_at: float | None = None
-        self.request_id = str(uuid4())
+        self.request_id = request_id
         self.company: str | None = None
         self.outcome: Outcome | None = None
+        self.project_context = False
         self.content: Callable[[], ChatContent] | None = None
 
     def record_result(
-        self, *, first_turn: bool, question: str, result: dict[str, Any]
+        self,
+        *,
+        first_turn: bool,
+        question: str,
+        result: dict[str, Any],
+        project_context: bool = False
     ) -> None:
         if result.get("completed") is not True:
             self.outcome = "fallback"
             return
         self.outcome = "completed"
-        if first_turn:
+        self.project_context = project_context
+        if first_turn and not project_context:
             self.content = lambda: _select_content(question, result)
 
     def report(self, outcome: Outcome, settings: AppConfig) -> ChatReport:
@@ -151,6 +161,8 @@ class ChatObservation:
         content = None
         if outcome != "completed":
             reason = "ineligible_outcome"
+        elif self.project_context:
+            reason = "project_context"
         elif self.content is None:
             reason = "follow_up"
         elif not _sample(settings.monitoring_sample_percent):
@@ -194,7 +206,27 @@ class ChatMonitoringMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         settings = self.settings()
-        if scope["type"] != "http" or not settings.monitoring_enabled:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        chat_request = scope["method"] == "POST" and get_route_path(scope) in {
+            "/chat",
+            "/api/v1/messages",
+        }
+        if chat_request:
+            request_id = str(uuid4())
+            scope.setdefault("state", {})["request_id"] = request_id
+            original_send = send
+
+            async def with_request_id(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                await original_send(message)
+
+            send = with_request_id
+
+        if not settings.monitoring_enabled:
             await self.app(scope, receive, send)
             return
 
@@ -204,11 +236,7 @@ class ChatMonitoringMiddleware:
             receiver = getattr(
                 scope["app"].state, "chat_report_receiver", disabled_receiver
             )
-            if (
-                receiver is disabled_receiver
-                or scope["method"] != "POST"
-                or get_route_path(scope) != "/chat"
-            ):
+            if receiver is disabled_receiver or not chat_request:
                 await self.app(scope, receive, send)
                 return
             await self._observe(scope, receive, send, settings, receiver)
@@ -221,7 +249,7 @@ class ChatMonitoringMiddleware:
         settings: AppConfig,
         receiver: ChatReportReceiver,
     ) -> None:
-        observation = ChatObservation()
+        observation = ChatObservation(scope["state"]["request_id"])
         scope.setdefault("state", {})["chat_observation"] = observation
         status = 500
         conversation_status = None
@@ -268,7 +296,11 @@ class ChatMonitoringMiddleware:
             elif failed or not response_finished:
                 outcome = "error"
             elif observation.outcome is not None and (
-                200 <= status < 300 or status == 409 and observation.outcome == "reset"
+                200 <= status < 300
+                or status == 409
+                and observation.outcome == "reset"
+                or status == 502
+                and observation.outcome == "fallback"
             ):
                 outcome = observation.outcome
             else:

@@ -7,6 +7,7 @@ for interactive resume querying using LangChain, ChromaDB, and various LLM provi
 
 import threading
 from typing import Any, ClassVar
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from langchain.chains import create_retrieval_chain
@@ -17,7 +18,8 @@ from langchain_core.runnables import Runnable, RunnableLambda
 
 from app.config import AppConfig, config, render_chat_system_prompt
 from app.modules.conversations import Conversation, ConversationReset, Generation
-from app.modules.guardrails import QueryValidator
+from app.modules.guardrails import QueryRejected, QueryValidator
+from app.modules.messages import Question, Turn, public_sources
 from app.modules.model_provider import ModelProvider
 from app.modules.vectorstore_provider import DocumentHandler, VectorStoreManager
 from app.utils.logging_config import rag_logger
@@ -162,12 +164,13 @@ class ChatRAGPipeline:
             )
 
             # Add input and output validation
-            input_validator = RunnableLambda(
-                lambda x: {
-                    **x,
-                    "input": self.query_validator.validate_query_input(x["input"]),
-                }
-            )
+            def validate_input(payload: dict[str, Any]) -> dict[str, Any]:
+                # Operator-supplied project names must not trip visitor input rules.
+                visitor_text = payload.get("visitor_text", payload["input"])
+                self.query_validator.validate_query_input(visitor_text)
+                return payload
+
+            input_validator = RunnableLambda(validate_input)
             output_validator = RunnableLambda(
                 lambda x: {
                     **x,
@@ -190,6 +193,8 @@ class ChatRAGPipeline:
         *,
         conversation: Conversation | None = None,
         expected_revision: int | None = None,
+        question: Question | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """
         Process chat query and return response with conversation history.
@@ -199,9 +204,13 @@ class ChatRAGPipeline:
             user_metadata (Optional[Dict]): Additional user context
             conversation: Caller-owned context; omitted calls are stateless.
             expected_revision: Context version fixed at request admission.
+            question: Typed submission; its text is validated without added context.
 
         Returns:
             Dict[str, Any]: Response containing answer and sources
+
+        Raises:
+            QueryRejected: If a typed question fails input validation.
         """
         rag_logger.info(f"Processing chat query, length: {len(query)}")
         revision, current_history = (
@@ -221,22 +230,46 @@ class ChatRAGPipeline:
 
         try:
             # Process query through RAG pipeline
-            result = chain.invoke({"input": query, "chat_history": current_history})
+            result = chain.invoke(
+                {
+                    "input": query,
+                    "chat_history": current_history,
+                    "visitor_text": question.text if question else query,
+                }
+            )
 
             if conversation is not None:
-                conversation.append_turn(query, result["answer"], revision=revision)
+                sources = public_sources(result.get("context", []))
+                if question and not sources:
+                    result = {
+                        **result,
+                        "answer": "The retrieved documents do not provide evidence for this question.",
+                    }
+                turn = Turn(
+                    type="answer",
+                    request_id=request_id or str(uuid4()),
+                    project_id=question.project_id if question else None,
+                    question=question.text if question else query,
+                    client_message_id=question.client_message_id if question else None,
+                    text=result["answer"],
+                    sources=sources,
+                )
+                conversation.append_turn(query, turn, revision=revision)
 
             rag_logger.info("Chat completion processed successfully")
             return {
                 "answer": result,
                 "sources": result.get("context", []),
                 "completed": True,
+                **({"turn": turn} if question and conversation else {}),
             }
 
         except ConversationReset:
             raise
         except ValueError as validation_error:
             rag_logger.warning(f"Query validation failed: {validation_error!s}")
+            if question and isinstance(validation_error, QueryRejected):
+                raise
             return {
                 "answer": {"answer": str(validation_error)},
                 "sources": [],
@@ -266,6 +299,8 @@ def get_chat_completion(
     *,
     conversation: Conversation | None = None,
     generation: Generation | None = None,
+    question: Question | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """Get chat completion using thread-safe pipeline."""
     rag_logger.info("get_chat_completion invoked")
@@ -275,7 +310,12 @@ def get_chat_completion(
     with reservation.running() as revision:
         pipeline = get_chat_pipeline()
         return pipeline.get_completion(
-            query, user_metadata, conversation=conversation, expected_revision=revision
+            query,
+            user_metadata,
+            conversation=conversation,
+            expected_revision=revision,
+            question=question,
+            request_id=request_id,
         )
 
 

@@ -16,9 +16,11 @@ import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from playwright.sync_api import Page, expect, sync_playwright
 from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from pytest import FixtureRequest, MonkeyPatch
 from pytest_mock import MockerFixture
 
@@ -264,6 +266,7 @@ def visitors(
     monkeypatch.setattr(auth, "INVITE_CODES", {})
     monkeypatch.setattr(auth, "active_sessions", {})
     monkeypatch.setattr(main, "config", settings)
+    monkeypatch.setattr(routes, "config", settings)
     monkeypatch.setattr(conversations, "config", settings)
     monkeypatch.setattr(rag_pipeline.ChatRAGPipeline, "_instance", None)
     monkeypatch.setattr(routes, "advanced_analytics", analytics.AdvancedAnalytics())
@@ -1917,3 +1920,448 @@ def test_unavailable_browser_coordination_preserves_input_without_sending_it(
     assert page.request.get(f"{page.url.rstrip('/')}/chat/conversation").json() == {
         "messages": []
     }
+
+
+@pytest.fixture
+def preview_app(visitors):
+    """Serve the Vite build with a synthetic, readable resume."""
+    from app.config import Profile
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=100)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 10 Tf 10 50 Td (Synthetic CV) Tj ET")
+    page[NameObject("/Contents")] = content
+    writer.write(main.config.data.cv_path)
+    main.config.candidate.profile = Profile(
+        role="Transit engineer",
+        bio="I track network reliability.",
+        topics=["Transit", "Python"],
+        actions=["chat", "projects"],
+        projects="A synthetic project.",
+        project_options={"route-watch": "Route Watch ALPHA"},
+    )
+    application = visitors[0].app
+    application.add_api_route("/v2", main.profile_preview)
+    application.add_api_route("/api/v1/profile", main.public_profile)
+    application.add_api_route("/resume", main.download_resume)
+    application.mount("/v2/assets", StaticFiles(directory="frontend/dist/assets"))
+
+
+def ask_v2(client: TestClient, identifier: str, text: str, key: str, **extra: str):
+    return client.post(
+        "/api/v1/messages",
+        json={
+            "action": "question",
+            "conversation_id": identifier,
+            "client_message_id": key,
+            "text": text,
+            **extra,
+        },
+    )
+
+
+def test_v2_project_names_are_not_validated_as_visitor_input(visitors, model_server):
+    client = visitors[0]
+    profile = main.config.candidate.profile
+    profile.actions = ["chat", "projects"]
+    profile.project_options = {"sky": "Weather charts"}
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    limit = main.config.security.max_query_length
+    longest = "Discuss ALPHA ".ljust(limit, "x")
+    for key, text in enumerate(["Discuss ALPHA", longest]):
+        result = ask_v2(client, identifier, text, str(key), project_id="sky")
+        assert result.status_code == 200, result.text
+        assert result.json()["question"] == text
+    blocked = ask_v2(client, identifier, "Any sports?", "blocked", project_id="sky")
+    assert blocked.status_code == 422
+    assert model_server.answer_requests == 2
+
+
+def test_v2_rejected_questions_explain_the_reason(visitors, model_server):
+    client = visitors[0]
+    main.config.candidate.profile.actions = ["chat"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    limit = main.config.security.max_query_length
+    for text, reason in [
+        ("x" * (limit + 1), f"Maximum {limit} characters"),
+        ("How is the weather?", "professional qualifications"),
+    ]:
+        result = ask_v2(client, identifier, text, "example-1")
+        assert result.status_code == 422
+        assert reason in result.json()["detail"]
+    path = f"/api/v1/conversations/{identifier}"
+    assert client.get(path).json()["turns"] == []
+    assert model_server.answer_requests == 0
+    # A rejected attempt leaves its message ID available for the edited question.
+    assert ask_v2(client, identifier, "Discuss ALPHA", "example-1").is_success
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("width", [360, 1280])
+def test_v2_project_follow_up_source_restore_and_clear(browser_page, width):
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(page.url + "v2")
+    page.get_by_text("Projects", exact=True).click()
+    page.get_by_text("Ask about Route Watch ALPHA").click()
+    field = page.get_by_role("textbox", name="Ask the AI assistant")
+    field.fill("What is it?")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Remove Route Watch ALPHA").click()
+    field.fill("What else?")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(2)
+    page.reload()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(2)
+    page.get_by_text("Retrieved sources").first.click()
+    expect(page.get_by_role("link", name="Resume").first).to_be_visible()
+    with page.expect_download() as download:
+        page.get_by_role("link", name="Resume").first.click()
+    assert download.value.suggested_filename == "CV.pdf"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(page.get_by_text("What else?")).to_have_count(0)
+    page.reload()
+    expect(field).to_be_visible()
+    expect(page.get_by_text("What else?")).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_fresh_tabs_share_busy_and_reset(browser_page, model_server):
+    first = browser_page
+    first.goto(first.url + "v2")
+    second = first.context.new_page()
+    second.goto(first.url)
+    waiting = second.get_by_role("textbox")
+    waiting.fill("Discuss BETA")
+    model_server.pause_next_answer = True
+    try:
+        first.get_by_role("textbox").fill("Discuss ALPHA")
+        first.get_by_role("button", name="Send").click()
+        assert model_server.started.wait(timeout=5)
+        waiting.press("Enter")
+        expect(second.get_by_role("alert")).to_contain_text("busy")
+        expect(waiting).to_have_value("Discuss BETA")
+        with first.expect_response("**/api/v1/messages") as pending:
+            second.get_by_role("button", name="Clear conversation").click()
+            expect(
+                first.get_by_role("button", name="Clear conversation")
+            ).to_have_count(0)
+            model_server.release.set()
+        assert pending.value.status == 409
+        expect(first.get_by_text("Topics: ALPHA")).to_have_count(0)
+    finally:
+        model_server.release.set()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_expiry_notifies_tabs_and_failed_attempts_stay_editable(
+    browser_page, clock, model_server
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = page.context.new_page()
+    other.goto(page.url)
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    clock.advance(main.config.conversation_idle_minutes * 60)
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    for tab in (page, other):
+        expect(tab.get_by_role("alert")).to_contain_text("expired")
+        expect(tab.get_by_text("Topics: ALPHA")).to_have_count(0)
+    expect(field).to_have_value("Discuss BETA")
+    assert model_server.answer_requests == 1
+    model_server.fail_answers = True
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("Could not answer")
+    expect(field).to_have_value("Discuss BETA")
+    model_server.fail_answers = False
+    field.fill("More about BETA")
+    field.press("Enter")
+    expect(other.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    expect(other.get_by_text("Discuss BETA")).to_have_count(0)
+    page.route("**/api/v1/conversations/*", lambda route: route.abort())
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(page.get_by_role("alert")).to_contain_text("Could not clear")
+    expect(page.get_by_text("Topics: BETA")).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("browser_page", [True], indirect=True)
+def test_v2_login_and_logout_discard_pending_turns_across_tabs(
+    browser_page, model_server
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = page.context.new_page()
+    other.goto(page.url)
+    code = page.get_by_label("Invite code")
+    expect(code).to_be_visible(timeout=3000)
+    code.fill("incorrect")
+    code.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("Invalid invite")
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(other.get_by_role("button", name="Log out")).to_be_visible()
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    model_server.pause_next_answer = True
+    try:
+        field.fill("Discuss BETA")
+        field.press("Enter")
+        assert model_server.started.wait(timeout=5)
+        with page.expect_response("**/api/v1/messages") as pending:
+            other.get_by_role("button", name="Log out").click()
+            expect(code).to_be_visible()
+            model_server.release.set()
+        assert pending.value.status == 409
+        for tab in (page, other):
+            expect(tab.get_by_text("Topics: ALPHA")).to_have_count(0)
+            expect(tab.get_by_label("Invite code")).to_be_visible()
+    finally:
+        model_server.release.set()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_restore_failure_requires_retry_and_missing_locks_keep_the_draft(
+    browser_page, model_server
+):
+    page = browser_page
+    page.add_init_script(
+        "Object.defineProperty(navigator, 'locks', {value: undefined})"
+    )
+    page.route("**/api/v1/conversations", lambda route: route.abort(), times=1)
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    expect(page.get_by_role("alert")).to_contain_text("Could not load")
+    send = page.get_by_role("button", name="Send")
+    expect(send).to_be_disabled()
+    retry = page.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible(timeout=2000)
+    retry.click()
+    send.click()
+    expect(page.get_by_role("alert")).to_contain_text("Web Locks")
+    expect(field).to_have_value("Discuss ALPHA")
+    expect(field).to_be_editable()
+    assert model_server.answer_requests == 0
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_lost_response_can_be_retried_without_duplicate_inference(
+    browser_page, model_server
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+
+    def lose_response(route):
+        assert route.fetch().ok
+        route.abort()
+
+    page.route("**/api/v1/messages", lose_response, times=1)
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("Could not answer")
+    expect(field).to_have_value("Discuss ALPHA")
+    field.press("Enter")
+    expect(field).to_have_value("")
+    assert model_server.answer_requests == 1
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(1)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_reload_after_expiry_allows_a_fresh_submission(browser_page, clock):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    clock.advance(main.config.conversation_idle_minutes * 60)
+    page.reload()
+    expect(page.get_by_role("alert")).to_contain_text("expired")
+    field.fill("Discuss BETA")
+    expect(page.get_by_role("button", name="Send")).to_be_enabled(timeout=2000)
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("conversation_capacity", [1], indirect=True)
+def test_v2_capacity_preserves_draft_until_a_slot_is_free(browser_page, visitors):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = visitors[1]
+    identifier = other.post("/api/v1/conversations").json()["id"]
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_role("alert")).to_contain_text("capacity", timeout=2000)
+    expect(field).to_have_value("Discuss ALPHA")
+    assert other.delete(f"/api/v1/conversations/{identifier}").status_code == 204
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_stale_tab_recovers_after_deletion_without_broadcast(
+    browser_page, model_server
+):
+    page = browser_page
+    page.add_init_script(
+        "Object.defineProperty(window, 'BroadcastChannel', {value: undefined})"
+    )
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.get_by_role("button", name="Clear conversation").click()
+    expect(other.get_by_text("Topics: ALPHA")).to_have_count(0)
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("reset", timeout=2000)
+    expect(page.get_by_text("Topics: ALPHA")).to_have_count(0)
+    expect(field).to_have_value("Discuss BETA")
+    assert model_server.answer_requests == 1
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_rejected_question_shows_the_reason_and_stays_editable(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("How is the weather?")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("professional qualifications")
+    expect(field).to_have_value("How is the weather?")
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("loss", ["restart", "pruned"])
+def test_v2_clear_recovers_when_the_conversation_is_already_gone(
+    browser_page, visitors, clock, loss
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    answer = page.get_by_text("Topics: ALPHA", exact=True)
+    expect(answer).to_be_visible()
+    if loss == "restart":
+        visitors[0].app.state.conversations = None
+    else:
+        clock.advance(main.config.conversation_idle_minutes * 60)
+        listing = page.url.removesuffix("v2") + "api/v1/conversations"
+        assert page.request.get(listing).status == 409
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(answer).to_have_count(0)
+    expect(page.get_by_role("alert")).to_have_count(0)
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_restored_empty_conversation_keeps_the_profile(browser_page, model_server):
+    page = browser_page
+    page.goto(page.url + "v2")
+    model_server.fail_answers = True
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("Could not answer")
+    with page.expect_response("**/api/v1/conversations/*") as restored:
+        page.reload()
+    assert restored.value.json()["turns"] == []
+    expect(page.get_by_text("I track network reliability.")).to_be_visible()
+    expect(page.get_by_role("button", name="Clear conversation")).to_have_count(0)
+    model_server.fail_answers = False
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_remote_clear_keeps_an_unsent_draft_and_project(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = page.context.new_page()
+    other.goto(page.url)
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    other.get_by_role("button", name="Projects").click()
+    other.get_by_text("Ask about Route Watch ALPHA").click()
+    draft = other.get_by_role("textbox")
+    draft.fill("An unsent draft")
+    page.get_by_role("button", name="Clear conversation").click()
+    expect(other.get_by_role("alert")).to_contain_text("reset")
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
+    expect(draft).to_have_value("An unsent draft")
+    expect(other.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("browser_page", [True], indirect=True)
+def test_v2_lost_login_keeps_the_draft_but_logout_discards_it(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    code = page.get_by_label("Invite code")
+    code.fill("shared-code")
+    code.press("Enter")
+    field = page.get_by_role("textbox", name="Ask the AI assistant")
+    page.get_by_role("button", name="Projects").click()
+    page.get_by_text("Ask about Route Watch ALPHA").click()
+    field.fill("Discuss BETA")
+    auth.active_sessions.clear()
+    field.press("Enter")
+    expect(code).to_be_visible()
+    expect(page.get_by_role("alert")).to_contain_text("Log in again")
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(field).to_have_value("Discuss BETA")
+    expect(page.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    page.get_by_role("button", name="Log out").click()
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(field).to_have_value("")

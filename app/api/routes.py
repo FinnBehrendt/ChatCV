@@ -1,7 +1,9 @@
 import time
-from typing import Annotated
+from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.auth import (
@@ -14,17 +16,21 @@ from app.auth.auth import (
 )
 from app.config import config
 from app.modules.conversations import (
+    Conversation,
     ConversationBusy,
     ConversationCapacity,
     ConversationExpired,
     ConversationReset,
     ConversationStore,
+    DuplicateMessage,
     get_conversation_store,
 )
+from app.modules.guardrails import QueryRejected
 from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
 )
+from app.modules.messages import Question, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation
@@ -215,14 +221,7 @@ async def prepare_conversation(
         conversation.prepare()
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
-    response.set_cookie(
-        key="visitor_session",
-        value=visitor_id,
-        httponly=True,
-        samesite="lax",
-        secure=config.security.secure_cookies
-        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
-    )
+    _set_visitor_cookie(request, response, visitor_id)
 
 
 @router.delete("/chat/conversation", status_code=204)
@@ -233,7 +232,9 @@ async def clear_conversation(
 ) -> Response:
     """Reset only the current visitor's conversation, keeping authentication."""
     response = Response(status_code=204)
-    if not conversations.clear(request.cookies.get("visitor_session")):
+    if not conversations.clear(
+        request.cookies.get("visitor_session"), current_only=True
+    ):
         response.delete_cookie("visitor_session")
     return response
 
@@ -265,13 +266,6 @@ async def chat(
 
     Processes the query, logs interaction details, and returns the chat completion result.
     """
-    user_info = get_user_info(user_code)
-    company = user_info.get("company", "Unknown")
-    session_token = request.cookies.get("session_token")
-    observation: ChatObservation | None = getattr(
-        request.state, "chat_observation", None
-    )
-
     try:
         visitor_id, conversation = conversations.open(
             request.cookies.get("visitor_session")
@@ -280,13 +274,30 @@ async def chat(
         raise _conversation_capacity_error() from error
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
-    response.set_cookie(
-        key="visitor_session",
-        value=visitor_id,
-        httponly=True,
-        samesite="lax",
-        secure=config.security.secure_cookies
-        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
+    _set_visitor_cookie(request, response, visitor_id)
+
+    return await _generate(
+        request,
+        user_code,
+        conversation,
+        query,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+async def _generate(
+    request: Request,
+    user_code: str,
+    conversation: Conversation,
+    query: str,
+    question: Question | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    user_info = get_user_info(user_code)
+    company = user_info.get("company", "Unknown")
+    session_token = request.cookies.get("session_token")
+    observation: ChatObservation | None = getattr(
+        request.state, "chat_observation", None
     )
 
     api_logger.info(
@@ -302,14 +313,24 @@ async def chat(
     # Admission belongs before threadpool scheduling, not inside the worker.
     generation = None
     try:
-        generation = conversation.reserve_generation()
+        generation = conversation.reserve_generation(
+            question.client_message_id if question else None
+        )
         result = await run_in_threadpool(
             get_chat_completion,
             query,
             user_metadata=user_metadata,
             conversation=conversation,
             generation=generation,
+            question=question,
+            request_id=request_id,
         )
+    except DuplicateMessage as error:
+        raise HTTPException(
+            409,
+            "Message already submitted",
+            headers={"X-Conversation-Status": "duplicate"},
+        ) from error
     except ConversationBusy as error:
         raise HTTPException(
             status_code=409,
@@ -332,7 +353,10 @@ async def chat(
 
     if observation is not None:
         observation.record_result(
-            first_turn=generation.first_turn, question=query, result=result
+            first_turn=generation.first_turn,
+            project_context=bool(question and question.project_id),
+            question=query,
+            result=result,
         )
     # Optional analytics must not prevent delivery of a successful chat response.
     if not config.monitoring_enabled:
@@ -462,3 +486,125 @@ async def job_match_endpoint(request: Request, user_code: str = Depends(require_
     except Exception:
         api_logger.exception("Job matching processing error")
         raise HTTPException(status_code=500, detail="Job matching analysis failed")
+
+
+def _set_visitor_cookie(request: Request, response: Response, visitor_id: str) -> None:
+    response.set_cookie(
+        key="visitor_session",
+        value=visitor_id,
+        httponly=True,
+        samesite="lax",
+        secure=config.security.secure_cookies
+        and request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
+    )
+
+
+class ConversationInfo(BaseModel):
+    id: str
+
+
+class Transcript(ConversationInfo):
+    turns: list[Turn]
+
+
+Store = Annotated[ConversationStore, Depends(get_conversation_store)]
+
+
+def _visitor(
+    request: Request, response: Response, user: str = Depends(require_auth)
+) -> str | None:
+    if "chat" not in config.candidate.profile.actions:
+        raise HTTPException(403, "Chat unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    return request.cookies.get("visitor_session")
+
+
+Visitor = Annotated[str | None, Depends(_visitor)]
+
+
+@router.post("/api/v1/conversations", status_code=201)
+def create_chat(
+    request: Request, response: Response, conversations: Store, visitor: Visitor
+) -> ConversationInfo:
+    try:
+        owner, identifier = conversations.create(visitor)
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+    except ConversationCapacity as error:
+        raise _conversation_capacity_error() from error
+    _set_visitor_cookie(request, response, owner)
+    return ConversationInfo(id=identifier)
+
+
+@router.get("/api/v1/conversations")
+def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]:
+    try:
+        return [ConversationInfo(id=i) for i in conversations.identifiers(visitor)]
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+
+
+@router.get("/api/v1/conversations/{identifier}")
+def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transcript:
+    try:
+        turns = conversations.resolve(visitor, identifier).transcript()
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error() from error
+    return Transcript(id=identifier, turns=turns)
+
+
+@router.delete("/api/v1/conversations/{identifier}", status_code=204)
+def delete_chat(
+    identifier: str, conversations: Store, visitor: Visitor, response: Response
+) -> None:
+    try:
+        if conversations.delete(visitor, identifier):
+            response.delete_cookie("visitor_session")
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+
+
+@router.post("/api/v1/messages")
+async def post_message(
+    request: Request,
+    response: Response,
+    question: Question,
+    conversations: Store,
+    visitor: Visitor,
+    user_code: str = Depends(_identify_chat_user),
+) -> Turn:
+    try:
+        conversation = conversations.resolve(visitor, question.conversation_id)
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+    query = question.text
+    if question.project_id:
+        profile = config.candidate.profile
+        name = profile.project_options.get(question.project_id)
+        if "projects" not in profile.actions or not name:
+            raise HTTPException(422, "Unknown project")
+        query = f"Project: {name}\n{query}"
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    response.headers["X-Request-ID"] = request_id
+    try:
+        result = await _generate(
+            request, user_code, conversation, query, question, request_id
+        )
+    except HTTPException:
+        raise
+    except QueryRejected as error:
+        raise HTTPException(422, str(error)) from error
+    except Exception as error:
+        api_logger.exception("Generation unavailable for request %s", request_id)
+        raise HTTPException(502, "Assistant temporarily unavailable") from error
+    if not result.get("completed"):
+        raise HTTPException(
+            502, "Could not answer. Review your question and try again."
+        )
+    return result["turn"]

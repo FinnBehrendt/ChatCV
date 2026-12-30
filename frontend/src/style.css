@@ -34,8 +34,7 @@ svg,
   color: var(--tone);
 }
 button,
-nav a,
-.assistant {
+nav a {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -113,6 +112,8 @@ h1 {
 }
 .assistant {
   display: flex;
+  align-items: center;
+  gap: 1rem;
   background: var(--panel);
   border: 1px solid var(--rule);
   border-radius: 22px;
@@ -126,6 +127,7 @@ h1 {
   text-decoration: none;
 }
 .send {
+  padding: 0;
   display: grid;
   place-items: center;
   background: var(--ink);
@@ -148,4 +150,62 @@ h1 {
   main {
     padding-block: 1.25rem;
   }
+}
+
+.send:hover {
+  background: var(--tone);
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.topic + .assistant {
+  margin-top: 0.65rem;
+}
+.mini {
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--rule);
+}
+.mini .avatar {
+  width: 2.5rem;
+  flex: none;
+  font-size: 1.35rem;
+}
+.mini h1 {
+  margin: 0;
+  text-align: left;
+  letter-spacing: -0.02em;
+  font-size: 1rem;
+}
+.mini button {
+  margin-left: auto;
+  color: var(--tone);
+  line-height: 1.25;
+}
+.question {
+  margin: 0 0 1rem auto;
+  padding: 0.65rem 1rem;
+  max-width: 86%;
+  width: fit-content;
+  border-radius: 18px 18px 3px 18px;
+  background: var(--tint);
+}
+article strong,
+summary {
+  color: var(--tone);
+  font-size: 0.83rem;
+}
+details,
+[role="status"],
+[role="alert"] {
+  margin-top: 0.75rem;
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+summary {
+  cursor: pointer;
+}
+details a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

@@ -140,8 +140,15 @@ the chat requires an invite.
   Disabled details return null. These texts and the bio support Markdown
   paragraphs, emphasis, inline code, bullet lists and HTTPS links.
   Raw HTML and embedded images are disabled. Keep all copy public.
-- Enable `chat` to link to the existing assistant. Hiding this link does
-  not restrict access to the original page, its contact links or `/resume`.
+- Enable `chat` to ask questions inline. The new conversation and message
+  routes enforce this setting. The original page, its routes and `/resume`
+  remain available independently.
+- For selectable projects, enable both `chat` and `projects`. Add a public
+  mapping under `candidate.profile`, for example
+  `project_options: {route-watch: Route Watch}`. IDs use lowercase letters,
+  digits and internal or trailing hyphens (up to 64 characters). Overriding
+  `projects` or `project_options` replaces inherited project IDs. Include
+  the matching evidence in your indexed documents.
 
 Run `pixi run web-types` after API changes and commit `frontend/src/api.ts`.
 `pixi run web-check` verifies generated types, lint, components, TypeScript
@@ -153,6 +160,69 @@ For frontend development, run `pixi run dev` and, in a second terminal,
 `pixi run npm --prefix frontend run dev`. Open the Vite URL at `/v2/`.
 Vite forwards the profile API, the original chat page and its requests
 to FastAPI on port 8000.
+
+## Question API
+
+The preview at `/v2` and the original chat at `/` use the same authentication,
+visitor cookie, retrieval pipeline, validation and process-local history.
+When invitations are configured, sign in through `POST /auth/login` first.
+The server derives ownership from the HTTP-only visitor cookie. A conversation
+ID or a shared invite alone never grants access.
+
+| Method and path | Result |
+| --- | --- |
+| `POST /api/v1/conversations` | Create an empty chat (201) and establish the visitor cookie before inference. |
+| `GET /api/v1/conversations` | List this visitor's active IDs in creation order. |
+| `GET /api/v1/conversations/{id}` | Read the bounded list of completed turns, including public sources. |
+| `DELETE /api/v1/conversations/{id}` | Delete that chat and invalidate pending answers (204). |
+| `POST /api/v1/messages` | Submit one question and receive a completed turn. |
+
+For example, replace the conversation ID below with the returned `id`.
+Keep the cookie between requests and generate a fresh `client_message_id`
+for each new question. Reuse it if the connection drops before you receive
+the answer.
+
+```json
+{
+  "action": "question",
+  "conversation_id": "id-from-creation",
+  "client_message_id": "example-1",
+  "text": "Which tools did the team use?",
+  "project_id": "route-watch"
+}
+```
+
+The optional `project_id` must match an enabled project. The server adds
+the configured name to the question for retrieval and generation. Input rules
+apply to the visitor's text only, not to that name. Removing
+the project chip stops adding it to new questions. Earlier turns remain in
+context until cleared or aged out. Only `question` is supported. Extra fields
+such as model names, system instructions or file paths are rejected.
+
+The answer contains `type`, `request_id`, `client_message_id`, `project_id`,
+`question`, `text` and `sources`. The server also returns the request ID in
+`X-Request-ID`. Only the configured resume can link to `/resume`. Candidate
+notes have a label only. Retrieval indicates which documents were available
+to the model. It does not verify each claim. If no recognized passage has
+text, the preview reports missing evidence instead of publishing a generated
+claim. The model can still make mistakes when passages are present.
+
+The API supports separate in-memory conversations. Both browser interfaces
+use the first active one. Tabs use Web Locks for initial setup and broadcast
+change notifications without sending text or cookies. Login and logout
+invalidate all chats for that visitor. Each conversation counts toward
+`CONVERSATION_CAPACITY`. A process restart loses this state.
+
+Handle 401 by signing in, 403 as disabled chat, 404 as an unavailable
+conversation and 422 as invalid input. When a question breaks an input rule
+such as the length limit, the 422 `detail` is a sentence to show the visitor.
+Malformed requests return a list of field errors instead. A 409 can indicate
+a busy, expired or reset chat, or a duplicate submission. Check
+`X-Conversation-Status` and reload the conversation after an acknowledged
+duplicate. A 502 indicates an unsuccessful generation or a rejected answer
+and 503 indicates capacity pressure.
+Retry manually after reviewing the draft. Only completed turns consume a
+client message ID.
 
 ## Evaluation
 
@@ -166,10 +236,12 @@ shows where to find the datasets, judges, review tools and trace exports.
 
 ## Optional live monitoring
 
-The [local monitoring pilot](docs/live-monitoring.md) records `/chat` outcomes
-in a separate MLflow experiment. It is off by default. Start with synthetic
-data and inspect a first turn and a follow-up. Selected first turns include
-the answer and retrieved passages. An experimental Ollama judge can score
+The [local monitoring pilot](docs/live-monitoring.md) records outcomes for
+`/chat` and `/api/v1/messages` in a separate MLflow experiment. It is off by
+default. Start with synthetic data and inspect a first turn and a follow-up.
+Selected first turns include the answer and retrieved passages. Project
+questions and follow-ups receive technical reports only. An experimental
+Ollama judge can score
 them later. ChatCV keeps serving requests if the tracker goes offline.
 
 ## Continuous Integration

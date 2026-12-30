@@ -18,7 +18,7 @@ test("only enabled details open without a chat connection", () => {
       profile={{ ...sample, actions: ["overview"], overview: "Local guide" }}
     />,
   );
-  expect(screen.queryByRole("link", { name: /AI assistant/ })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByText("Projects")).toBeNull();
   const toggle = screen.getByRole("button", { name: "Overview" });
   fireEvent.click(toggle);
@@ -46,9 +46,10 @@ const sample: components["schemas"]["PublicProfile"] = {
   links: [{ label: "Atlas", url: "https://example.org/maps" }],
   accent: "jade",
   actions: ["chat"],
+  project_options: {},
 };
 
-test("visitors can explore the profile and reach the existing assistant", () => {
+test("visitors can explore the profile and ask the assistant inline", () => {
   render(<Profile profile={sample} />);
   screen.getByRole("heading", { name: sample.name });
   screen.getByText("GIS");
@@ -56,7 +57,29 @@ test("visitors can explore the profile and reach the existing assistant", () => 
   expect(screen.getByRole("link", { name: /Atlas/ }).getAttribute("href")).toBe(
     "https://example.org/maps",
   );
+  screen.getByRole("textbox", { name: "Ask the AI assistant" });
+});
+
+test("a project can be attached and removed without changing the draft", () => {
+  render(
+    <Profile
+      profile={{
+        ...sample,
+        actions: ["chat", "projects"],
+        projects: "Transit monitor",
+        project_options: { route: "Route Watch" },
+      }}
+    />,
+  );
+  const field = screen.getByRole("textbox", { name: "Ask the AI assistant" });
+  fireEvent.change(field, { target: { value: "What did it do?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Ask about Route Watch" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Remove Route Watch" }));
   expect(
-    screen.getByRole("link", { name: /AI assistant/ }).getAttribute("href"),
-  ).toBe("/");
+    screen.queryByRole("button", { name: "Remove Route Watch" }),
+  ).toBeNull();
+  expect((field as HTMLInputElement).value).toBe("What did it do?");
 });

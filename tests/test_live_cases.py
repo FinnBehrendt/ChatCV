@@ -201,13 +201,14 @@ def test_exports_current_trace_format_and_replays_when_the_source_is_offline(
     lost, _ = _trace(lost=True)
     sampled_out, _ = _trace(reason="sampled_out")
     follow_up, _ = _trace(reason="follow_up")
+    project, _ = _trace(reason="project_context")
     failed, _ = _trace(reason="ineligible_outcome")
     client, constructor = _fake_tracker(
         tmp_path,
         monkeypatch,
         [
             PagedList([first, old, recent, lost], token="page-2"),
-            PagedList([sampled_out, follow_up, failed, first], token=None),
+            PagedList([sampled_out, follow_up, project, failed, first], token=None),
         ],
     )
     export = tmp_path / "export"
@@ -270,18 +271,19 @@ def test_exports_current_trace_format_and_replays_when_the_source_is_offline(
     report = _metrics(export)
     assert report["feedback_grace_seconds"] == 600
     assert report["population"] == {
-        "observed_traces": 7,
+        "observed_traces": 8,
         "observed_eligible": 5,
         "observed_selected": 4,
         "exported_cases": 2,
         "total_requests": None,
         "total_eligible": None,
         "total_selected": None,
-        "outcomes": {"completed": 6, "error": 1},
+        "outcomes": {"completed": 7, "error": 1},
         "selection_reasons": {
             "selected": 4,
             "sampled_out": 1,
             "follow_up": 1,
+            "project_context": 1,
             "ineligible_outcome": 1,
         },
         "selection_rate": {

@@ -25,7 +25,7 @@ produced by the chat pipeline. It never repeats retrieval or generation.
 
 ```mermaid
 flowchart LR
-    U[Visitor] -->|POST /chat| A[FastAPI and conversation state]
+    U[Visitor] -->|POST /chat or /api/v1/messages| A[FastAPI and conversation state]
     A --> R[Retrieve passages]
     R --> G[Generate answer]
     G -->|HTTP response| U
@@ -117,9 +117,11 @@ stops startup. A configured tracker can be offline at startup. The exporter
 connects on demand and reports failures separately.
 
 Set `MONITORING_SAMPLE_PERCENT` to an integer from 0 to 100. Only a
-completed first turn is eligible for content capture and scoring, including
-an answer that explicitly states an information gap. A follow-up or failed
-request has only a technical trace. Reset starts a fresh conversation. The
+completed first turn without a project attachment is eligible for content
+capture and scoring, including an answer that explicitly states an information
+gap. Follow-ups, failed requests and questions with an explicit project
+(`project_context`) have only a technical trace. This keeps incomplete context
+out of the judge input. Reset starts a fresh conversation. The
 ChatCV sample is the only sampling step for the live judge.
 
 ## Check trace fields and outages
@@ -127,7 +129,12 @@ ChatCV sample is the only sampling step for the live judge.
 1. Open ChatCV at [port 8000](http://127.0.0.1:8000), ask a question about the
    synthetic CV and send a follow-up in the same conversation. At 100%,
    expect one selected trace and one technical-only trace.
-2. Inspect **ChatCV /chat**. The allowed technical fields are a random
+   Repeat at [the preview](http://127.0.0.1:8000/v2) after clearing the chat.
+   Both POST routes use the same observation middleware. Each HTTP attempt
+   produces one report when monitoring is active. Match its request ID to
+   the `X-Request-ID` response header. Conversation management, authentication
+   and profile reads do not create chat reports.
+2. Inspect **ChatCV /chat** for both routes. The allowed technical fields are a random
    request ID, start time, latency, outcome, selection and reason, available
    chat and embedding model names, a RAG configuration fingerprint that includes the rendered system prompt, and an
    optional invitation company. Selected traces also contain the question,
