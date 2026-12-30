@@ -2499,3 +2499,119 @@ def test_v2_lost_login_keeps_the_draft_but_logout_discards_it(browser_page):
     code.fill("shared-code")
     code.press("Enter")
     expect(field).to_have_value("")
+
+
+def test_restart_recovers_completed_turns(visitors, tmp_path, monkeypatch):
+    client, other = visitors
+    monkeypatch.setattr(main.config, "conversation_db", str(tmp_path / "chat.sqlite3"))
+    main.config.candidate.profile.actions = ["chat", "summary"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    second = client.post("/api/v1/conversations").json()["id"]
+    foreign = other.post("/api/v1/conversations").json()["id"]
+    answer = ask_v2(client, identifier, "Discuss ALPHA", "first")
+    summary = submit_summary(client, identifier)
+    assert answer.status_code == summary.status_code == 200
+    del client.app.state.conversations
+    assert [item["id"] for item in client.get("/api/v1/conversations").json()] == [
+        identifier,
+        second,
+    ]
+    assert client.get(f"/api/v1/conversations/{foreign}").status_code == 404
+    assert client.get(f"/api/v1/conversations/{identifier}").json()["turns"] == [
+        answer.json(),
+        summary.json(),
+    ]
+    assert submit_summary(client, identifier).status_code == 409
+    assert (
+        ask_v2(client, identifier, "Discuss BETA", "next").json()["text"]
+        == "Topics: ALPHA, BETA"
+    )
+
+
+def test_backup_restores_message_identity_and_roles(tmp_path):
+    import sqlite3
+
+    from app.modules.messages import Turn
+
+    path = tmp_path / "synthetic.db"
+    restored = tmp_path / "restored.db"
+    options = {"max_turns": 1, "idle_seconds": 60, "capacity": 2}
+    store = conversations.ConversationStore(database=str(path), **options)
+    token, identifier = store.create(None)
+    chat = store.resolve(token, identifier)
+    with chat.reserve_generation("one").running() as revision:
+        chat.append_turn(
+            "Synthetic question",
+            Turn(
+                type="answer",
+                request_id="synthetic",
+                client_message_id="one",
+                question="Synthetic question",
+                text="Synthetic result",
+                sources=[],
+            ),
+            revision=revision,
+        )
+    with sqlite3.connect(path) as source, sqlite3.connect(restored) as target:
+        source.backup(target)
+    assert token.encode() not in restored.read_bytes()
+    recovered = conversations.ConversationStore(database=str(restored), **options)
+    messages = recovered.resolve(token, identifier).messages()
+    assert [(m.role, m.content) for m in messages] == [
+        ("user", "Synthetic question"),
+        ("assistant", "Synthetic result"),
+    ]
+    assert len({m.id for m in messages}) == 2
+    assert all(m.created_at > 0 for m in messages)
+    assert chat.messages() == messages
+
+
+@pytest.mark.parametrize("conversation_max_turns", [1], indirect=True)
+def test_retry_after_eviction_never_runs_model_again(
+    visitors, model_server, tmp_path, monkeypatch
+):
+    client = visitors[0]
+    monkeypatch.setattr(main.config, "conversation_db", str(tmp_path / "bounded.db"))
+    main.config.candidate.profile.actions = ["chat"]
+    identifier = client.post("/api/v1/conversations").json()["id"]
+    assert ask_v2(client, identifier, "Discuss ALPHA", "first").status_code == 200
+    assert ask_v2(client, identifier, "Discuss BETA", "second").status_code == 200
+    del client.app.state.conversations
+    assert ask_v2(client, identifier, "Discuss ALPHA", "first").status_code == 409
+    assert model_server.answer_requests == 2
+    assert len(client.get(f"/api/v1/conversations/{identifier}").json()["turns"]) == 1
+
+
+def test_active_chat_has_absolute_retention_deadline(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(conversations, "time", clock)
+    options = {
+        "database": str(tmp_path / "expiry.db"),
+        "max_turns": 3,
+        "idle_seconds": 120,
+        "capacity": 1,
+        "retention_seconds": 180,
+    }
+    store = conversations.ConversationStore(**options)
+    token, identifier = store.create(None)
+    clock.advance(100)
+    from app.modules.messages import Turn
+
+    chat = store.resolve(token, identifier)
+    with chat.reserve_generation().running() as revision:
+        chat.append_turn(
+            "Example",
+            Turn(
+                type="summary",
+                request_id="synthetic",
+                question="Example",
+                text="Result",
+                sources=[],
+            ),
+            revision=revision,
+        )
+    clock.advance(80)
+    fresh = conversations.ConversationStore(**options)
+    with pytest.raises(conversations.ConversationExpired):
+        fresh.resolve(token, identifier)
+    fresh.create(None)
