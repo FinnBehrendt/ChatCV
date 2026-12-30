@@ -45,26 +45,22 @@ export function useChat(enabled: boolean) {
   const revision = useRef(0);
   const reads = useRef(0);
 
-  const reset = useCallback(() => {
-    attempt.current = undefined;
-    revision.current++;
-    reads.current++;
-    setChat(undefined);
-    setProject(undefined);
-    setDraft("");
-    setSending(false);
-    setBlocked(false);
-    setNotice("");
-  }, []);
-
-  const expire = useCallback(() => {
+  const discard = useCallback((reason?: "expired" | "reset") => {
     attempt.current = undefined;
     revision.current++;
     reads.current++;
     setChat(undefined);
     setSending(false);
     setBlocked(false);
-    setNotice("Conversation expired. Review your question and send it again.");
+    if (reason) {
+      setNotice(
+        `Conversation ${reason}. Review your question and send it again.`,
+      );
+    } else {
+      setProject(undefined);
+      setDraft("");
+      setNotice("");
+    }
   }, []);
 
   const restore = useCallback(async () => {
@@ -93,20 +89,20 @@ export function useChat(enabled: boolean) {
     } catch (error) {
       if (read !== reads.current) return;
       if (error instanceof Error && error.message === "401") {
-        reset();
+        discard();
         setAccess("locked");
         return;
       }
       if (error instanceof Error && error.message === "expired") {
         setAccess(checked);
-        expire();
+        discard("expired");
         channel.current?.postMessage("expired");
       } else {
         setBlocked(true);
         setNotice("Could not load conversation.");
       }
     }
-  }, [expire, reset]);
+  }, [discard]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -115,16 +111,16 @@ export function useChat(enabled: boolean) {
     const sync = new BroadcastChannel("chatcv-conversation");
     channel.current = sync;
     sync.onmessage = ({ data }) => {
-      if (data === "expired") expire();
+      if (data === "expired") discard("expired");
       if (data === "auth") setAccess("loading");
-      if (data === "reset" || data === "auth") reset();
+      if (data === "reset" || data === "auth") discard();
       void restore();
     };
     return () => {
       reads.current++;
       sync.close();
     };
-  }, [enabled, restore, reset, expire]);
+  }, [enabled, restore, discard]);
 
   function retry() {
     setNotice("");
@@ -138,7 +134,7 @@ export function useChat(enabled: boolean) {
       } else {
         await request("/auth/login", "POST", { invite_code: invite });
       }
-      reset();
+      discard();
       setAccess("loading");
       channel.current?.postMessage("auth");
       await restore();
@@ -211,13 +207,23 @@ export function useChat(enabled: boolean) {
     } catch (error) {
       if (version !== revision.current) return;
       if (error instanceof Error && error.message === "401") {
-        reset();
+        discard();
         setAccess("locked");
         return;
       }
       if (error instanceof Error && error.message === "expired") {
-        expire();
+        discard("expired");
         channel.current?.postMessage("expired");
+        return;
+      }
+      if (error instanceof Error && ["404", "409"].includes(error.message)) {
+        discard("reset");
+        return;
+      }
+      if (error instanceof Error && error.message === "capacity") {
+        setNotice(
+          "Conversation capacity is temporarily full. Try again later.",
+        );
         return;
       }
       setNotice(
@@ -234,7 +240,7 @@ export function useChat(enabled: boolean) {
     if (!chat) return;
     try {
       await request(chats + "/" + chat.id, "DELETE");
-      reset();
+      discard();
       channel.current?.postMessage("reset");
     } catch {
       setNotice("Could not clear the conversation. Try again.");

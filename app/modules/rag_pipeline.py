@@ -7,6 +7,7 @@ for interactive resume querying using LangChain, ChromaDB, and various LLM provi
 
 import threading
 from typing import Any, ClassVar
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from langchain.chains import create_retrieval_chain
@@ -234,14 +235,14 @@ class ChatRAGPipeline:
                         "answer": "The retrieved documents do not provide evidence for this question.",
                     }
                 turn = Turn(
+                    type="answer",
+                    request_id=request_id or str(uuid4()),
                     project_id=question.project_id if question else None,
                     question=question.text if question else query,
                     client_message_id=question.client_message_id if question else None,
                     text=result["answer"],
                     sources=sources,
                 )
-                if request_id:
-                    turn.request_id = request_id
                 conversation.append_turn(query, turn, revision=revision)
 
             rag_logger.info("Chat completion processed successfully")

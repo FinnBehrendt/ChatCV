@@ -1,7 +1,6 @@
 """Public conversation data. Never retain provider payloads or document metadata."""
 
 from typing import Literal
-from uuid import uuid4
 
 from langchain_core.documents import Document
 from pydantic import BaseModel, ConfigDict, Field
@@ -41,8 +40,8 @@ def public_sources(documents: list[Document]) -> list[Source]:
 
 
 class Turn(BaseModel):
-    type: Literal["answer"] = "answer"
-    request_id: str = Field(default_factory=lambda: str(uuid4()))
+    type: Literal["answer"]
+    request_id: str
     client_message_id: str | None = None
     project_id: ProjectId | None = None
     question: str

@@ -33,7 +33,9 @@ Outcome = Literal[
     "aborted",
     "error",
 ]
-SelectionReason = Literal["selected", "sampled_out", "follow_up", "ineligible_outcome"]
+SelectionReason = Literal[
+    "selected", "sampled_out", "follow_up", "project_context", "ineligible_outcome"
+]
 
 
 @dataclass(frozen=True)
@@ -131,16 +133,23 @@ class ChatObservation:
         self.request_id = request_id
         self.company: str | None = None
         self.outcome: Outcome | None = None
+        self.project_context = False
         self.content: Callable[[], ChatContent] | None = None
 
     def record_result(
-        self, *, first_turn: bool, question: str, result: dict[str, Any]
+        self,
+        *,
+        first_turn: bool,
+        question: str,
+        result: dict[str, Any],
+        project_context: bool = False
     ) -> None:
         if result.get("completed") is not True:
             self.outcome = "fallback"
             return
         self.outcome = "completed"
-        if first_turn:
+        self.project_context = project_context
+        if first_turn and not project_context:
             self.content = lambda: _select_content(question, result)
 
     def report(self, outcome: Outcome, settings: AppConfig) -> ChatReport:
@@ -152,6 +161,8 @@ class ChatObservation:
         content = None
         if outcome != "completed":
             reason = "ineligible_outcome"
+        elif self.project_context:
+            reason = "project_context"
         elif self.content is None:
             reason = "follow_up"
         elif not _sample(settings.monitoring_sample_percent):

@@ -757,6 +757,8 @@ def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(
     now *= 2
     assert client.get(f"{CHATS}/{first}").headers["x-conversation-status"] == "expired"
     assert client.get(CHATS).json() == [{"id": second}]
+    assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+    assert client.get(f"{CHATS}/{second}").json()["turns"][0]["text"] == ANSWER
     third = client.post(CHATS).json()["id"]
     assert client.delete("/chat/conversation").is_success
     assert client.get(f"{CHATS}/{second}").status_code == 404
@@ -903,6 +905,7 @@ def test_v2_monitoring_correlates_each_attempt_and_samples_only_standalone_quest
     contextual = client.post(MESSAGES, json=question(other, project_id="map"))
     reports = pilot.receiver.reports
     assert len(reports) == 5
+    assert reports[-1].selection_reason == "project_context"
     assert [r.request_id for r in reports] == [
         response.headers["x-request-id"]
         for response in (first, follow, duplicate, invalid, contextual)
@@ -919,3 +922,35 @@ def test_v2_monitoring_correlates_each_attempt_and_samples_only_standalone_quest
     if percent:
         assert reports[0].content.question == QUESTION
         assert reports[0].content.answer == ANSWER
+
+
+def test_v2_unavailable_pipeline_returns_a_correlated_safe_error(
+    client, pilot, monkeypatch
+):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+
+    def unavailable():
+        raise RuntimeError("sentinel-private-path")
+
+    monkeypatch.setattr(rag_pipeline, "get_chat_pipeline", unavailable)
+    response = client.post(MESSAGES, json=question(identifier))
+    assert response.status_code == 502
+    assert "sentinel" not in response.text
+    (report,) = pilot.receiver.reports
+    assert response.headers["x-request-id"] == report.request_id
+    assert report.outcome == "error" and report.content is None
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
+
+
+def test_v2_contract_requires_request_id_and_errors_keep_it_with_monitoring_off(
+    client, pilot
+):
+    pilot.settings.monitoring_destination = "off"
+    pilot.settings.candidate.profile.actions = []
+    response = client.post(MESSAGES, json=question("unknown"))
+    assert response.status_code == 403
+    assert UUID(response.headers["x-request-id"])
+    assert not pilot.receiver.reports
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["Turn"]
+    assert "request_id" in schema["required"]

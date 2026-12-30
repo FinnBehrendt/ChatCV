@@ -2160,3 +2160,49 @@ def test_v2_reload_after_expiry_allows_a_fresh_submission(browser_page, clock):
     expect(page.get_by_role("button", name="Send")).to_be_enabled(timeout=2000)
     field.press("Enter")
     expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("conversation_capacity", [1], indirect=True)
+def test_v2_capacity_preserves_draft_until_a_slot_is_free(browser_page, visitors):
+    page = browser_page
+    page.goto(page.url + "v2")
+    other = visitors[1]
+    identifier = other.post("/api/v1/conversations").json()["id"]
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_role("alert")).to_contain_text("capacity", timeout=2000)
+    expect(field).to_have_value("Discuss ALPHA")
+    assert other.delete(f"/api/v1/conversations/{identifier}").status_code == 204
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_stale_tab_recovers_after_deletion_without_broadcast(
+    browser_page, model_server
+):
+    page = browser_page
+    page.add_init_script(
+        "Object.defineProperty(window, 'BroadcastChannel', {value: undefined})"
+    )
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.get_by_role("button", name="Clear conversation").click()
+    expect(other.get_by_text("Topics: ALPHA")).to_have_count(0)
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("reset", timeout=2000)
+    expect(page.get_by_text("Topics: ALPHA")).to_have_count(0)
+    expect(field).to_have_value("Discuss BETA")
+    assert model_server.answer_requests == 1
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()

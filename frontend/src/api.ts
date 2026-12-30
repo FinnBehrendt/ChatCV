@@ -421,12 +421,11 @@ export interface components {
         Turn: {
             /**
              * Type
-             * @default answer
              * @constant
              */
             type: "answer";
             /** Request Id */
-            request_id?: string;
+            request_id: string;
             /** Client Message Id */
             client_message_id?: string | null;
             /** Project Id */

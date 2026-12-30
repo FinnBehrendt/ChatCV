@@ -202,12 +202,16 @@ class ConversationStore:
             raise ConversationExpired
         return self._visitors[visitor_id]
 
+    @staticmethod
+    def _prune(chats: dict[str, Conversation]) -> None:
+        for identifier, chat in list(chats.items()):
+            if chat.retire_if_idle():
+                del chats[identifier]
+
     def _create(self, visitor_id: str | None) -> tuple[str, str, Conversation]:
         owned = self._owned(visitor_id)
         for key, chats in list(self._visitors.items()):
-            for identifier, chat in list(chats.items()):
-                if chat.retire_if_idle():
-                    del chats[identifier]
+            self._prune(chats)
             if not chats:
                 del self._visitors[key]
         if sum(map(len, self._visitors.values())) >= self._capacity:
@@ -238,11 +242,11 @@ class ConversationStore:
     def identifiers(self, visitor_id: str | None) -> list[str]:
         with self._lock:
             owned = self._owned(visitor_id)
-            active = [key for key, chat in owned.items() if not chat.retire_if_idle()]
-            if visitor_id and owned and not active:
+            self._prune(owned)
+            if visitor_id and not owned:
                 del self._visitors[visitor_id]
                 raise ConversationExpired
-            return active
+            return list(owned)
 
     def resolve(self, visitor_id: str | None, identifier: str) -> Conversation:
         with self._lock:

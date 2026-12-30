@@ -352,7 +352,8 @@ async def _generate(
 
     if observation is not None:
         observation.record_result(
-            first_turn=generation.first_turn and not (question and question.project_id),
+            first_turn=generation.first_turn,
+            project_context=bool(question and question.project_id),
             question=query,
             result=result,
         )
@@ -590,9 +591,15 @@ async def post_message(
         query = f"Project: {name}\n{query}"
     request_id = getattr(request.state, "request_id", None) or str(uuid4())
     response.headers["X-Request-ID"] = request_id
-    result = await _generate(
-        request, user_code, conversation, query, question, request_id
-    )
+    try:
+        result = await _generate(
+            request, user_code, conversation, query, question, request_id
+        )
+    except HTTPException:
+        raise
+    except Exception as error:
+        api_logger.error("Generation unavailable for request %s", request_id)
+        raise HTTPException(502, "Assistant temporarily unavailable") from error
     if not result.get("completed"):
         raise HTTPException(
             502, "Could not answer. Review your question and try again."
