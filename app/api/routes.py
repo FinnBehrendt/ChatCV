@@ -234,19 +234,24 @@ async def prepare_conversation(
     user_code: str = Depends(require_auth),
 ) -> None:
     """Establish visitor ownership before a potentially long first generation."""
+    _open_conversation(request, response, conversations)
+
+
+def _open_conversation(
+    request: Request, response: Response, conversations: ConversationStore
+) -> Conversation:
+    visitor = _owner(request)
     try:
-        visitor_id, conversation = conversations.open(
-            _owner(request), _session(request)
-        )
+        visitor_id, conversation = conversations.open(visitor, _session(request))
+        conversation.prepare()
     except ConversationCapacity as error:
         raise _conversation_capacity_error() from error
     except ConversationExpired as error:
-        raise _expired_conversation_error(forget_visitor=True) from error
-    try:
-        conversation.prepare()
-    except ConversationExpired as error:
-        raise _expired_conversation_error() from error
+        raise _expired_conversation_error(
+            forget_visitor=not conversations.has_chats(visitor)
+        ) from error
     _set_visitor_cookie(request, response, visitor_id)
+    return conversation
 
 
 @router.delete("/chat/conversation", status_code=204)
@@ -289,16 +294,7 @@ async def chat(
 
     Processes the query, logs interaction details, and returns the chat completion result.
     """
-    try:
-        visitor_id, conversation = conversations.open(
-            _owner(request), _session(request)
-        )
-    except ConversationCapacity as error:
-        raise _conversation_capacity_error() from error
-    except ConversationExpired as error:
-        raise _expired_conversation_error(forget_visitor=True) from error
-    _set_visitor_cookie(request, response, visitor_id)
-
+    conversation = _open_conversation(request, response, conversations)
     return await _generate(
         request,
         user_code,
@@ -386,7 +382,10 @@ async def _generate(
             headers={"X-Conversation-Status": "busy"},
         ) from error
     except ConversationExpired as error:
-        raise _expired_conversation_error() from error
+        raise _expired_conversation_error(
+            forget_visitor=question is None
+            and not conversation.store.has_chats(request.cookies.get("visitor_session"))
+        ) from error
     except ConversationReset as error:
         if observation is not None:
             observation.outcome = "reset"

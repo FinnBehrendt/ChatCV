@@ -745,6 +745,44 @@ def test_v2_requires_auth_and_enabled_chat(client, pilot, monkeypatch):
     assert client.get(CHATS).status_code == 403
 
 
+def test_legacy_clear_keeps_the_replacement_current(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    first = client.post(CHATS).json()["id"]
+    second = client.post(CHATS).json()["id"]
+    answer = client.post(MESSAGES, json=question(second))
+    assert answer.status_code == 200
+    assert client.post("/chat/conversation").status_code == 204
+
+    for _ in range(2):
+        assert client.delete("/chat/conversation").status_code == 204
+        assert client.get("/chat/conversation").json() == {"messages": []}
+        assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+        assert client.get(f"{CHATS}/{second}").json()["turns"] == [answer.json()]
+    assert client.get(f"{CHATS}/{first}").status_code == 404
+
+
+def test_legacy_expiry_requires_retry_without_switching_chats(
+    client, pilot, monkeypatch
+):
+    now = 0
+    monkeypatch.setattr(conversations, "monotonic", lambda: now)
+    pilot.settings.candidate.profile.actions = ["chat"]
+    assert client.post("/chat/conversation").status_code == 204
+    now += pilot.settings.conversation_idle_minutes * 30
+    second = client.post(CHATS).json()["id"]
+    now *= 2
+    assert client.get(CHATS).json() == [{"id": second}]
+
+    expired = client.get("/chat/conversation")
+    assert expired.headers["X-Conversation-Status"] == "expired"
+    assert expired.json() == {"messages": []}
+    rejected = client.post("/chat", json={"query": QUESTION})
+    assert rejected.status_code == 409
+    assert rejected.headers["X-Conversation-Status"] == "expired"
+    assert client.post("/chat", json={"query": QUESTION}).status_code == 200
+    assert client.get(f"{CHATS}/{second}").json()["turns"] == []
+
+
 def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(
     client, pilot, monkeypatch
 ):

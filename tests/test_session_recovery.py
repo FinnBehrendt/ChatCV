@@ -97,6 +97,75 @@ def test_expired_session_cannot_commit_pending_turn(site, monkeypatch):
             )
 
 
+def test_idle_reset_commits_before_reporting_expiry(site, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from app.modules.messages import Turn
+
+    launch, path = site
+    now = 100.0
+    monkeypatch.setattr(conversations, "time", lambda: now)
+    client = launch()
+    login(client)
+    assert client.post("/chat/conversation").status_code == 204
+    store = client.app.state.conversations
+    visitor = client.cookies["visitor_session"]
+    chat = store.resolve(visitor, store.identifiers(visitor)[0])
+    with chat.reserve_generation("one").running() as revision:
+        chat.append_turn(
+            "Example",
+            Turn(
+                type="summary",
+                request_id="sample",
+                client_message_id="one",
+                question="Example",
+                text="Result",
+                sources=[],
+            ),
+            revision=revision,
+        )
+    now += store.idle
+    with pytest.raises(conversations.ConversationExpired):
+        chat.prepare()
+    with closing(sqlite3.connect(path)) as reader:
+        assert reader.execute("SELECT count(*) FROM chats").fetchone()[0] == 0
+        assert reader.execute("SELECT count(*) FROM turns").fetchone()[0] == 0
+        assert reader.execute("SELECT count(*) FROM receipts").fetchone()[0] == 0
+    assert not store.db.in_transaction
+    rejected = client.post("/chat/conversation")
+    assert rejected.status_code == 409
+    assert rejected.headers["X-Conversation-Status"] == "expired"
+    assert client.post("/chat/conversation").status_code == 204
+
+
+def test_v1_upgrade_keeps_legacy_selection_after_clear_and_restart(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "synthetic.db"
+
+    def connect() -> conversations.ConversationStore:
+        return conversations.ConversationStore(
+            database=str(path), max_turns=3, idle_seconds=60, capacity=2
+        )
+
+    with closing(connect()) as store:
+        visitor, first = store.create(None)
+        _, second = store.create(visitor)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("ALTER TABLE chats DROP COLUMN legacy; PRAGMA user_version=1;")
+    with closing(connect()) as upgraded:
+        assert upgraded.open(visitor)[1].id == first
+        assert upgraded.clear(visitor, current_only=True)
+        other, replacement = upgraded.identifiers(visitor)
+        assert other == second
+        assert replacement != first
+    with closing(connect()) as fresh:
+        assert fresh.open(visitor)[1].id == replacement
+        assert fresh.identifiers(visitor) == [second, replacement]
+
+
 def test_startup_rejects_newer_schema_without_overwriting(site, monkeypatch):
     import sqlite3
 

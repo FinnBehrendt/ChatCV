@@ -230,8 +230,10 @@ to the model. It does not verify each claim. If no recognized passage has
 text, the preview reports missing evidence instead of publishing a generated
 claim. The model can still make mistakes when passages are present.
 
-The API supports multiple conversations per visitor. Both browser interfaces
-use the first active one. Tabs use Web Locks for initial setup and broadcast
+The API supports multiple conversations per visitor. The preview opens the
+first active chat. The original interface starts there and keeps its selection
+across restarts when storage is enabled. Clearing it creates a fresh chat.
+Tabs use Web Locks for initial setup and broadcast
 change notifications without sending text or cookies. Login and logout
 invalidate all chats for that visitor. Each conversation counts toward
 `CONVERSATION_CAPACITY`. The default in-memory store loses this state at restart.

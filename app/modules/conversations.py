@@ -108,17 +108,13 @@ class Conversation:
         ):
             self.store.cleanup()
             raise ConversationExpired
-        if row["created"] <= self.store.now() - self.store.retention:
-            self.store.cleanup()
-            raise ConversationExpired
-        if row["updated"] <= self.store.now() - self.store.idle:
+        now = self.store.now()
+        if (
+            row["created"] <= now - self.store.retention
+            or row["updated"] <= now - self.store.idle
+        ):
             if not passive:
-                self.store.db.execute("DELETE FROM receipts WHERE chat=?", (self.id,))
-                self.store.db.execute("DELETE FROM turns WHERE chat=?", (self.id,))
-                self.store.db.execute(
-                    "UPDATE chats SET updated=?, revision=revision+1 WHERE id=?",
-                    (self.store.now(), self.id),
-                )
+                self.store.cleanup()
             raise ConversationExpired
         return row
 
@@ -288,7 +284,8 @@ class ConversationStore:
                 CREATE TABLE chats(
                     id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL,
                     session TEXT REFERENCES sessions(token) ON DELETE CASCADE,
-                    created REAL NOT NULL, updated REAL NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+                    created REAL NOT NULL, updated REAL NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+                    legacy INTEGER
                 );
                 CREATE TABLE turns(
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -300,10 +297,19 @@ class ConversationStore:
                     chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                     client TEXT NOT NULL, PRIMARY KEY(chat,client)
                 );
-                PRAGMA user_version=1;
+                PRAGMA user_version=2;
                 COMMIT;
             """)
-        elif version != 1:
+        elif version == 1:
+            # NULL until the first legacy access. A surviving sibling marked 0
+            # distinguishes a lost selection from a visit that never used /chat.
+            self.db.executescript("""
+                BEGIN IMMEDIATE;
+                ALTER TABLE chats ADD COLUMN legacy INTEGER;
+                PRAGMA user_version=2;
+                COMMIT;
+            """)
+        elif version != 2:
             raise ValueError("Unsupported conversation schema")
 
     def _owned(self, visitor_id: str | None) -> list[str]:
@@ -371,7 +377,11 @@ class ConversationStore:
             return token
 
     def create(
-        self, visitor_id: str | None, session: str | None = None
+        self,
+        visitor_id: str | None,
+        session: str | None = None,
+        *,
+        legacy: bool = False,
     ) -> tuple[str, str]:
         with self.lock:
             self.cleanup()
@@ -391,28 +401,59 @@ class ConversationStore:
             ):
                 raise ConversationCapacity
             owner = visitor_id or secrets.token_urlsafe(32)
-            identifier = str(uuid4())
             with self.db:
-                self.db.execute(
-                    "INSERT INTO chats(id,owner,created,updated,session) VALUES(?,?,?,?,?)",
-                    (
-                        identifier,
-                        digest(owner),
-                        self.now(),
-                        self.now(),
-                        digest(session) if session else None,
-                    ),
+                identifier = self._insert(
+                    digest(owner), digest(session) if session else None
                 )
+                if legacy:
+                    self._select_legacy_chat(digest(owner), identifier)
             return owner, identifier
+
+    def _insert(self, owner: str, session_digest: str | None) -> str:
+        identifier = str(uuid4())
+        now = self.now()
+        self.db.execute(
+            """
+            INSERT INTO chats(id,owner,created,updated,session,legacy)
+            VALUES(?,?,?,?,?,(SELECT 0 FROM chats WHERE owner=? AND legacy IS NOT NULL LIMIT 1))
+            """,
+            (identifier, owner, now, now, session_digest, owner),
+        )
+        return identifier
+
+    def _select_legacy_chat(self, owner: str, identifier: str) -> None:
+        self.db.execute(
+            "UPDATE chats SET legacy=(id=?) WHERE owner=?", (identifier, owner)
+        )
+
+    def _legacy_chat(self, visitor_id: str) -> Conversation | None:
+        owner = digest(visitor_id)
+        row = self.db.execute(
+            "SELECT id, legacy FROM chats WHERE owner=? ORDER BY legacy DESC, rowid LIMIT 1",
+            (owner,),
+        ).fetchone()
+        if row is None:
+            raise ConversationExpired
+        if row["legacy"] == 0:
+            return None
+        if row["legacy"] is None:
+            with self.db:
+                self._select_legacy_chat(owner, row["id"])
+        return Conversation(self, owner, row["id"])
 
     def open(
         self, visitor_id: str | None, session: str | None = None
     ) -> tuple[str, Conversation]:
         with self.lock:
-            ids = self._owned(visitor_id)
-            if visitor_id and ids:
-                return visitor_id, Conversation(self, digest(visitor_id), ids[0])
-            owner, identifier = self.create(visitor_id, session)
+            if visitor_id:
+                self.cleanup()
+                current = self._legacy_chat(visitor_id)
+                if current:
+                    return visitor_id, current
+            owner, identifier = self.create(visitor_id, session, legacy=True)
+            if visitor_id:
+                # The previous target expired while other chats survived.
+                raise ConversationExpired
             return owner, Conversation(self, digest(owner), identifier)
 
     def identifiers(self, visitor_id: str | None) -> list[str]:
@@ -439,34 +480,51 @@ class ConversationStore:
 
     def read(self, visitor_id: str | None) -> list[BaseMessage]:
         with self.lock:
-            ids = self._owned(visitor_id)
-            return self.resolve(visitor_id, ids[0]).read() if ids else []
+            if not visitor_id:
+                return []
+            current = self._legacy_chat(visitor_id)
+            if current is None:
+                raise ConversationExpired
+            return current.read()
+
+    def has_chats(self, visitor_id: str | None) -> bool:
+        with self.lock:
+            return bool(
+                visitor_id
+                and self.db.execute(
+                    "SELECT 1 FROM chats WHERE owner=?", (digest(visitor_id),)
+                ).fetchone()
+            )
 
     def forget(self, visitor_id: str) -> None:
         with self.lock, self.db:
             self.db.execute("DELETE FROM chats WHERE owner=?", (digest(visitor_id),))
 
     def clear(self, visitor_id: str | None, *, current_only: bool = False) -> bool:
-        with self.lock, self.db:
+        if not visitor_id:
+            return False
+        with self.lock:
             try:
-                ids = self._owned(visitor_id)
+                current = self._legacy_chat(visitor_id)
             except ConversationExpired:
                 return False
-            if not ids or not visitor_id:
-                return False
-            self.reset.update(self.busy.intersection(ids[:1] if current_only else ids))
+            if current is None and current_only:
+                return True
+            ids = self._owned(visitor_id)
+            target = current.id if current else ids[0]
             session = self.db.execute(
-                "SELECT session FROM chats WHERE id=?", (ids[0],)
+                "SELECT session FROM chats WHERE id=?", (target,)
             ).fetchone()[0]
-            self.db.execute("DELETE FROM chats WHERE id=?", (ids[0],))
-            if not current_only:
-                self.db.execute(
-                    "DELETE FROM chats WHERE owner=?", (digest(visitor_id),)
-                )
-            self.db.execute(
-                "INSERT INTO chats(id,owner,created,updated,session) VALUES(?,?,?,?,?)",
-                (str(uuid4()), digest(visitor_id), self.now(), self.now(), session),
-            )
+            with self.db:
+                if current_only:
+                    self.db.execute("DELETE FROM chats WHERE id=?", (target,))
+                else:
+                    self.db.execute(
+                        "DELETE FROM chats WHERE owner=?", (digest(visitor_id),)
+                    )
+                identifier = self._insert(digest(visitor_id), session)
+                self._select_legacy_chat(digest(visitor_id), identifier)
+            self.reset.update(self.busy.intersection([target] if current_only else ids))
             return True
 
 

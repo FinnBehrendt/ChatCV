@@ -24,8 +24,8 @@ needs write access to that directory, including journal files. Use local disk.
 The base Compose file alone always starts in memory. No previous in-memory
 history, analytics or vector data is imported.
 
-Startup initializes version 1 inside a transaction on a new file. The
-`user_version` pragma records the schema version. Unknown versions fail
+Startup creates schema version 2 or automatically upgrades version 1 in a
+transaction. The `user_version` pragma records the schema version. Unknown versions fail
 startup. Stop the old process and back up the file before upgrading. Keep
 the previous image and its matching backup together. To roll back, stop
 the new process and restore that pair, or remove the override and recreate
@@ -33,6 +33,13 @@ the app in memory. Disabling storage leaves the old file intact. Expiry
 cleanup resumes when the database is opened again.
 
 ## Ownership and data
+
+On first use, the original `/chat` endpoints bind to the visitor's oldest
+active chat. Clearing it selects a new empty chat. If it expires or is
+deleted while another chat survives, the next submission returns 409 and
+requires a retry with empty context. The other chats retain their IDs and
+creation order. Version 1 stored no selection, so the first access after
+upgrade establishes it.
 
 Successful login issues a fresh authentication cookie with a fixed server
 deadline (24 hours by default). A separate HTTP-only browser-session cookie
@@ -81,7 +88,7 @@ sqlite3 chat.sqlite3 ".backup '/private/backup/chat.sqlite3'"
 sqlite3 -readonly /private/backup/chat.sqlite3 'PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA user_version;'
 ```
 
-Expect `ok`, no foreign key violations and version `1`. Restore into a fresh
+Expect `ok`, no foreign key violations and version `2`. Restore into a fresh
 empty directory with the original permissions and the same database name.
 Keep old journal files away from the restored file. Start one worker and
 verify the health endpoint and a synthetic chat. Restoring an older backup
