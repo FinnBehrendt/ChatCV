@@ -11,10 +11,15 @@ from fastapi import Request
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.config import config
+from app.modules.messages import Turn
 
 
 class ConversationReset(Exception):
     """Generation belongs to a conversation version that has been reset."""
+
+
+class DuplicateMessage(Exception):
+    """The conversation already accepted this client message."""
 
 
 class ConversationBusy(Exception):
@@ -74,19 +79,24 @@ class Conversation:
         self._last_activity = monotonic()
         self._expired = False
         self._retired = False
-        self._messages: list[BaseMessage] = []
+        self._turns: list[tuple[str, Turn]] = []
+        self._accepted: set[str] = set()
         self._revision = 0
         self._lock = threading.Lock()
         self._generation_lock = threading.Lock()
 
-    def reserve_generation(self) -> Generation:
+    def reserve_generation(self, client_message_id: str | None = None) -> Generation:
         """Reject overlap and pin the context before waiting for a worker."""
         if not self._generation_lock.acquire(blocking=False):
             raise ConversationBusy
         try:
-            revision, messages = self.snapshot()
+            with self._lock:
+                self._require_active()
+                if client_message_id in self._accepted:
+                    raise DuplicateMessage
+                revision, first_turn = self._revision, not self._turns
             return Generation(
-                revision, self._generation_lock.release, first_turn=not messages
+                revision, self._generation_lock.release, first_turn=first_turn
             )
         except BaseException:
             self._generation_lock.release()
@@ -99,19 +109,32 @@ class Conversation:
             self._require_active()
             if expected_revision is not None and expected_revision != self._revision:
                 raise ConversationReset
-            return self._revision, self._messages.copy()
+            return self._revision, self._history()
 
     def prepare(self) -> None:
         """Check expiry without treating cookie preparation as activity."""
         with self._lock:
             self._require_active()
 
+    def _history(self) -> list[BaseMessage]:
+        history: list[BaseMessage] = []
+        for query, turn in self._turns:
+            history.extend([HumanMessage(content=query), AIMessage(content=turn.text)])
+        return history
+
+    def transcript(self) -> list[Turn]:
+        with self._lock:
+            self._expire_if_idle()
+            if self._expired:
+                raise ConversationExpired
+            return [turn for _, turn in self._turns]
+
     def read(self) -> list[BaseMessage]:
         with self._lock:
             self._expire_if_idle()
             if self._expired:
                 raise ConversationExpired
-            return self._messages.copy()
+            return self._history()
 
     def _expire_if_idle(self) -> None:
         """Caller holds the state lock; expiration invalidates pending snapshots."""
@@ -120,7 +143,8 @@ class Conversation:
             and monotonic() - self._last_activity >= self._idle_seconds
         ):
             self._revision += 1
-            self._messages.clear()
+            self._turns.clear()
+            self._accepted.clear()
             self._expired = True
 
     def _require_active(self) -> None:
@@ -141,21 +165,22 @@ class Conversation:
                 self._retired = True
             return self._retired
 
-    def append_turn(self, question: str, answer: str, *, revision: int) -> None:
+    def append_turn(self, query: str, turn: Turn, *, revision: int) -> None:
         with self._lock:
             self._require_active()
             if revision != self._revision:
                 raise ConversationReset
-            self._messages.extend(
-                [HumanMessage(content=question), AIMessage(content=answer)]
-            )
-            self._messages = self._messages[-2 * self._max_turns :]
+            if turn.client_message_id:
+                self._accepted.add(turn.client_message_id)
+            self._turns.append((query, turn))
+            self._turns = self._turns[-self._max_turns :]
             self._last_activity = monotonic()
 
     def clear(self) -> None:
         with self._lock:
             self._revision += 1
-            self._messages.clear()
+            self._turns.clear()
+            self._accepted.clear()
             self._expired = False
             self._last_activity = monotonic()
 

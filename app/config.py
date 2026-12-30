@@ -130,6 +130,9 @@ class ProfileLink(BaseModel):
     url: SafeUrl
 
 
+ProjectId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+
+
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: str = ""
@@ -141,6 +144,7 @@ class Profile(BaseModel):
     actions: list[Literal["chat", "overview", "projects"]] = []
     overview: Text | None = None
     projects: Text | None = None
+    project_options: dict[ProjectId, Text] = {}
 
     @model_validator(mode="after")
     def check_actions(self) -> Self:

@@ -1,5 +1,6 @@
 import time
-from typing import Annotated
+from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
@@ -15,17 +16,20 @@ from app.auth.auth import (
 )
 from app.config import config
 from app.modules.conversations import (
+    Conversation,
     ConversationBusy,
     ConversationCapacity,
     ConversationExpired,
     ConversationReset,
     ConversationStore,
+    DuplicateMessage,
     get_conversation_store,
 )
 from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
 )
+from app.modules.messages import Question, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation
@@ -261,13 +265,6 @@ async def chat(
 
     Processes the query, logs interaction details, and returns the chat completion result.
     """
-    user_info = get_user_info(user_code)
-    company = user_info.get("company", "Unknown")
-    session_token = request.cookies.get("session_token")
-    observation: ChatObservation | None = getattr(
-        request.state, "chat_observation", None
-    )
-
     try:
         visitor_id, conversation = conversations.open(
             request.cookies.get("visitor_session")
@@ -277,6 +274,30 @@ async def chat(
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
     _set_visitor_cookie(request, response, visitor_id)
+
+    return await _generate(
+        request,
+        user_code,
+        conversation,
+        query,
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+async def _generate(
+    request: Request,
+    user_code: str,
+    conversation: Conversation,
+    query: str,
+    question: Question | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    user_info = get_user_info(user_code)
+    company = user_info.get("company", "Unknown")
+    session_token = request.cookies.get("session_token")
+    observation: ChatObservation | None = getattr(
+        request.state, "chat_observation", None
+    )
 
     api_logger.info(
         "Received chat query from %s, query length: %d", company, len(query)
@@ -291,14 +312,24 @@ async def chat(
     # Admission belongs before threadpool scheduling, not inside the worker.
     generation = None
     try:
-        generation = conversation.reserve_generation()
+        generation = conversation.reserve_generation(
+            question.client_message_id if question else None
+        )
         result = await run_in_threadpool(
             get_chat_completion,
             query,
             user_metadata=user_metadata,
             conversation=conversation,
             generation=generation,
+            question=question,
+            request_id=request_id,
         )
+    except DuplicateMessage as error:
+        raise HTTPException(
+            409,
+            "Message already submitted",
+            headers={"X-Conversation-Status": "duplicate"},
+        ) from error
     except ConversationBusy as error:
         raise HTTPException(
             status_code=409,
@@ -321,7 +352,9 @@ async def chat(
 
     if observation is not None:
         observation.record_result(
-            first_turn=generation.first_turn, question=query, result=result
+            first_turn=generation.first_turn and not (question and question.project_id),
+            question=query,
+            result=result,
         )
     # Optional analytics must not prevent delivery of a successful chat response.
     if not config.monitoring_enabled:
@@ -469,7 +502,7 @@ class ConversationInfo(BaseModel):
 
 
 class Transcript(ConversationInfo):
-    turns: list[dict]
+    turns: list[Turn]
 
 
 Store = Annotated[ConversationStore, Depends(get_conversation_store)]
@@ -512,12 +545,12 @@ def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]
 @router.get("/api/v1/conversations/{identifier}")
 def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transcript:
     try:
-        conversations.resolve(visitor, identifier).read()
+        turns = conversations.resolve(visitor, identifier).transcript()
     except KeyError as error:
         raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
-    return Transcript(id=identifier, turns=[])
+    return Transcript(id=identifier, turns=turns)
 
 
 @router.delete("/api/v1/conversations/{identifier}", status_code=204)
@@ -531,3 +564,37 @@ def delete_chat(
         raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
+
+
+@router.post("/api/v1/messages")
+async def post_message(
+    request: Request,
+    response: Response,
+    question: Question,
+    conversations: Store,
+    visitor: Visitor,
+    user_code: str = Depends(_identify_chat_user),
+) -> Turn:
+    try:
+        conversation = conversations.resolve(visitor, question.conversation_id)
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+    query = question.text
+    if question.project_id:
+        profile = config.candidate.profile
+        name = profile.project_options.get(question.project_id)
+        if "projects" not in profile.actions or not name:
+            raise HTTPException(422, "Unknown project")
+        query = f"Project: {name}\n{query}"
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    response.headers["X-Request-ID"] = request_id
+    result = await _generate(
+        request, user_code, conversation, query, question, request_id
+    )
+    if not result.get("completed"):
+        raise HTTPException(
+            502, "Could not answer. Review your question and try again."
+        )
+    return result["turn"]

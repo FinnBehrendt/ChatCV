@@ -53,6 +53,7 @@ def test_public_profile_only_exposes_approved_fields(monkeypatch: pytest.MonkeyP
         "accent": "jade",
         "actions": ["chat", "overview", "projects"],
         "overview": "I turn raw vehicle logs into daily reports for dispatchers.",
+        "project_options": {"route-watch": "Route Watch"},
         "projects": "**Route Watch** maps late arrivals across the network.",
     }
 

@@ -18,6 +18,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from app.config import AppConfig, config, render_chat_system_prompt
 from app.modules.conversations import Conversation, ConversationReset, Generation
 from app.modules.guardrails import QueryValidator
+from app.modules.messages import Question, Turn, public_sources
 from app.modules.model_provider import ModelProvider
 from app.modules.vectorstore_provider import DocumentHandler, VectorStoreManager
 from app.utils.logging_config import rag_logger
@@ -190,6 +191,8 @@ class ChatRAGPipeline:
         *,
         conversation: Conversation | None = None,
         expected_revision: int | None = None,
+        question: Question | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """
         Process chat query and return response with conversation history.
@@ -224,13 +227,29 @@ class ChatRAGPipeline:
             result = chain.invoke({"input": query, "chat_history": current_history})
 
             if conversation is not None:
-                conversation.append_turn(query, result["answer"], revision=revision)
+                sources = public_sources(result.get("context", []))
+                if question and not sources:
+                    result = {
+                        **result,
+                        "answer": "The retrieved documents do not provide evidence for this question.",
+                    }
+                turn = Turn(
+                    project_id=question.project_id if question else None,
+                    question=question.text if question else query,
+                    client_message_id=question.client_message_id if question else None,
+                    text=result["answer"],
+                    sources=sources,
+                )
+                if request_id:
+                    turn.request_id = request_id
+                conversation.append_turn(query, turn, revision=revision)
 
             rag_logger.info("Chat completion processed successfully")
             return {
                 "answer": result,
                 "sources": result.get("context", []),
                 "completed": True,
+                **({"turn": turn} if question and conversation else {}),
             }
 
         except ConversationReset:
@@ -266,6 +285,8 @@ def get_chat_completion(
     *,
     conversation: Conversation | None = None,
     generation: Generation | None = None,
+    question: Question | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """Get chat completion using thread-safe pipeline."""
     rag_logger.info("get_chat_completion invoked")
@@ -275,7 +296,12 @@ def get_chat_completion(
     with reservation.running() as revision:
         pipeline = get_chat_pipeline()
         return pipeline.get_completion(
-            query, user_metadata, conversation=conversation, expected_revision=revision
+            query,
+            user_metadata,
+            conversation=conversation,
+            expected_revision=revision,
+            question=question,
+            request_id=request_id,
         )
 
 

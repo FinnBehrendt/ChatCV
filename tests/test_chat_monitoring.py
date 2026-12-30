@@ -536,8 +536,9 @@ def _acknowledge_export() -> httpx.Response:
     return httpx.Response(200, headers={"content-type": "application/x-protobuf"})
 
 
+@pytest.mark.parametrize("versioned", [False, True])
 def test_tracker_startup_outage_and_recovery_preserve_conversation(
-    pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
+    versioned, pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
     _use_live_receiver(pilot, monkeypatch)
     failed = Event()
@@ -562,9 +563,20 @@ def test_tracker_startup_outage_and_recovery_preserve_conversation(
     with TestClient(main.app, base_url="http://localhost") as client:
         assert client.get("/health").status_code == 200
         assert calls == []
-        first = client.post("/chat", json={"query": QUESTION})
+        pilot.settings.candidate.profile.actions = ["chat"]
+        if versioned:
+            identifier = client.post(CHATS).json()["id"]
+
+        def ask(text):
+            if versioned:
+                return client.post(MESSAGES, json=question(identifier, text, text=text))
+            return client.post("/chat", json={"query": text})
+
+        first = ask(QUESTION)
         assert first.status_code == 200
-        assert first.json()["answer"]["answer"] == ANSWER
+        assert (
+            first.json()["text"] if versioned else first.json()["answer"]["answer"]
+        ) == ANSWER
         assert failed.wait(3)
         assert client.get("/chat/conversation").json()["messages"] == [
             {"role": "user", "content": QUESTION},
@@ -572,10 +584,7 @@ def test_tracker_startup_outage_and_recovery_preserve_conversation(
         ]
 
         available.set()
-        assert (
-            client.post("/chat", json={"query": "Synthetic follow-up"}).status_code
-            == 200
-        )
+        assert ask("Synthetic follow-up").status_code == 200
         assert recovered.wait(3)
 
     assert calls == ["GET", "GET", "POST"]
@@ -754,3 +763,159 @@ def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(
     assert client.get(f"{CHATS}/{third}").is_success
     client.post("/auth/logout")
     assert client.get(f"{CHATS}/{third}").status_code == 404
+
+
+MESSAGES = "/api/v1/messages"
+
+
+def question(identifier, key="example-1", **changes):
+    return {
+        "action": "question",
+        "conversation_id": identifier,
+        "client_message_id": key,
+        "text": QUESTION,
+        **changes,
+    }
+
+
+def test_v2_question_returns_only_public_fields_and_restores_sources(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    result = client.post(MESSAGES, json=question(identifier))
+    assert result.status_code == 200
+    request_id = str(UUID(result.headers["x-request-id"]))
+    assert result.json() == {
+        "type": "answer",
+        "request_id": request_id,
+        "client_message_id": "example-1",
+        "question": QUESTION,
+        "project_id": None,
+        "text": ANSWER,
+        "sources": [
+            {"label": "Resume", "url": "/resume"},
+            {"label": "Candidate notes", "url": None},
+        ],
+    }
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == [result.json()]
+    assert client.get("/chat/conversation").json()["messages"][1]["content"] == ANSWER
+    assert "sentinel" not in result.text
+
+
+def test_v2_only_completed_submissions_consume_the_client_id(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    payload = question(identifier)
+    other = TestClient(main.app, base_url="http://localhost")
+    assert other.post(MESSAGES, json=payload).status_code == 404
+    for changes in [{"action": "job_match"}, {"model": "other"}, {"text": " "}]:
+        assert client.post(MESSAGES, json=payload | changes).status_code == 422
+    calls = []
+
+    def invoke(data):
+        calls.append(data["input"])
+        if len(calls) == 1:
+            raise ValueError("sentinel-internal")
+        return {"answer": ANSWER, "context": DOCUMENTS}
+
+    pilot.pipeline.qa_chain = RunnableLambda(invoke)
+    failed = client.post(MESSAGES, json=payload)
+    assert failed.status_code == 502
+    assert "sentinel" not in failed.text
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
+    edited = payload | {"text": "What about SQL?"}
+    assert client.post(MESSAGES, json=edited).is_success
+    assert client.post(MESSAGES, json=payload).status_code == 409
+    assert calls == [QUESTION, "What about SQL?"]
+    assert pilot.receiver.reports[-3].outcome == "fallback"
+    assert pilot.receiver.reports[-2].selected
+
+
+@pytest.mark.parametrize(
+    "documents", [[], [Document(page_content=" ", metadata={"source": "cv"})]]
+)
+def test_v2_without_evidence_discards_the_claim_before_commit(client, pilot, documents):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    pilot.pipeline.qa_chain = RunnableLambda(
+        lambda data: {"answer": "Unsupported claim", "context": documents}
+    )
+    result = client.post(MESSAGES, json=question(identifier))
+    assert (
+        result.json()["text"]
+        == "The retrieved documents do not provide evidence for this question."
+    )
+    assert result.json()["sources"] == []
+    assert "Unsupported" not in client.get("/chat/conversation").text
+
+
+def test_v2_only_enabled_project_ids_can_supply_context(client, pilot):
+    profile = pilot.settings.candidate.profile
+    profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    payload = question(identifier, project_id="route-watch")
+    assert client.post(MESSAGES, json=payload).status_code == 422
+    profile.actions.append("projects")
+    profile.projects = "A transit monitor"
+    assert client.get("/api/v1/profile").json()["project_options"] == {}
+    profile.project_options = {"route-watch": "Route Watch"}
+    assert (
+        client.post(MESSAGES, json=payload | {"project_id": "unknown"}).status_code
+        == 422
+    )
+    inputs = []
+
+    def answer(data):
+        inputs.append(data)
+        return {"answer": ANSWER, "context": DOCUMENTS}
+
+    pilot.pipeline.qa_chain = RunnableLambda(answer)
+    first = client.post(MESSAGES, json=payload).json()
+    assert first["project_id"] == "route-watch"
+    assert first["question"] == QUESTION
+    assert "Route Watch" in inputs[0]["input"]
+    assert client.post(MESSAGES, json=question(identifier, "next")).is_success
+    assert inputs[1]["input"] == QUESTION
+    assert "Route Watch" in inputs[1]["chat_history"][0].content
+    profile.actions.remove("projects")
+    assert client.get("/api/v1/profile").json()["project_options"] == {}
+    assert (
+        client.post(
+            MESSAGES, json=question(identifier, "disabled", project_id="route-watch")
+        ).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize("percent", [0, 100])
+def test_v2_monitoring_correlates_each_attempt_and_samples_only_standalone_questions(
+    client, pilot, percent
+):
+    profile = pilot.settings.candidate.profile
+    profile.actions = ["chat", "projects"]
+    profile.project_options = {"map": "Map project"}
+    pilot.settings.monitoring_sample_percent = percent
+    identifier = client.post(CHATS).json()["id"]
+    first = client.post(MESSAGES, json=question(identifier))
+    follow = client.post(MESSAGES, json=question(identifier, "next"))
+    duplicate = client.post(MESSAGES, json=question(identifier))
+    invalid = client.post(MESSAGES, json={})
+    other = client.post(CHATS).json()["id"]
+    contextual = client.post(MESSAGES, json=question(other, project_id="map"))
+    reports = pilot.receiver.reports
+    assert len(reports) == 5
+    assert [r.request_id for r in reports] == [
+        response.headers["x-request-id"]
+        for response in (first, follow, duplicate, invalid, contextual)
+    ]
+    assert [r.outcome for r in reports] == [
+        "completed",
+        "completed",
+        "rejected",
+        "validation_error",
+        "completed",
+    ]
+    assert reports[0].selected == (percent == 100)
+    assert all(not r.selected and r.content is None for r in reports[1:])
+    if percent:
+        assert reports[0].content.question == QUESTION
+        assert reports[0].content.answer == ANSWER
