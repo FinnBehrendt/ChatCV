@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { components } from "./api";
+import { History } from "./History";
 import { useChat } from "./useChat";
 import { Transcript } from "./Transcript";
 import Markdown from "react-markdown";
@@ -57,7 +58,7 @@ export function Profile({ profile }: { profile: Data }) {
     setProject,
     sending,
     send,
-    clear,
+    history, start, switchChat, clear,
     notice,
   } = useChat(enabled);
   const canSummarize = enabled && profile.actions.includes("summary") &&
@@ -100,7 +101,11 @@ export function Profile({ profile }: { profile: Data }) {
         </nav>
       </header>
       <main className="m-auto w-full max-w-2xl px-5 py-10 text-center">
-        {chat ? (
+        {history && (
+          <History history={history} active={chat?.id} blocked={blocked}
+            start={start} switchChat={switchChat} />
+        )}
+        {chat?.turns.length || sending ? (
           <>
             <div className="mini flex items-center gap-3">
               <span className="avatar" aria-hidden>
@@ -109,7 +114,7 @@ export function Profile({ profile }: { profile: Data }) {
               <h1>{profile.name}</h1>
               <button onClick={clear}>Clear conversation</button>
             </div>
-            <Transcript turns={chat.turns} projects={profile.project_options} />
+            <Transcript turns={chat?.turns ?? []} projects={profile.project_options} />
           </>
         ) : (
           <>

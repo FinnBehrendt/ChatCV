@@ -2126,7 +2126,9 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     page.get_by_role("button", name="Cancel").click()
     field.press("Enter")
     expect(
-        page.get_by_text("Could you summarize this project?", exact=True)
+        page.get_by_role("region", name="Conversation").get_by_text(
+            "Could you summarize this project?", exact=True
+        )
     ).to_be_visible()
     assert model_server.answer_requests == 1
     assert not model_server.summary_inputs
@@ -2302,7 +2304,7 @@ def test_v2_restore_failure_requires_retry_and_missing_locks_keep_the_draft(
     page.add_init_script(
         "Object.defineProperty(navigator, 'locks', {value: undefined})"
     )
-    page.route("**/api/v1/conversations", lambda route: route.abort(), times=1)
+    page.route("**/api/v1/history", lambda route: route.abort(), times=1)
     page.goto(page.url + "v2")
     field = page.get_by_role("textbox")
     field.fill("Discuss ALPHA")
@@ -2680,3 +2682,40 @@ def test_history_only_previews_owned_questions_and_reports_limits(
     assert history["retention_hours"] == main.config.conversation_retention_hours
     assert history["persistent"] == bool(main.config.conversation_db)
     assert other.get("/api/v1/history").json()["chats"] == []
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_v2_history_switches_context_and_restores_selection(browser_page, width):
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 720})
+    page.emulate_media(color_scheme="dark" if width == 320 else "light")
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    field.fill("Private draft")
+    trigger = page.get_by_role("button", name="Chat history")
+    trigger.click()
+    panel = page.get_by_role("dialog")
+    expect(
+        panel.get_by_role("button", name="Discuss ALPHA", exact=True)
+    ).to_have_attribute("aria-current", "true")
+    expect(panel).to_contain_text("inactivity")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(field).to_have_value("")
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    trigger.click()
+    panel.get_by_role("button", name="Discuss ALPHA", exact=True).click()
+    expect(field).to_have_value("Private draft")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_have_count(0)
