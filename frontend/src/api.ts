@@ -183,6 +183,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["history_api_v1_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{identifier}": {
         parameters: {
             query?: never;
@@ -327,6 +344,26 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** History */
+        History: {
+            /** Chats */
+            chats: components["schemas"]["Preview"][];
+            /** Persistent */
+            persistent: boolean;
+            /** Idle Minutes */
+            idle_minutes: number;
+            /** Retention Hours */
+            retention_hours: number;
+            /** Max Turns */
+            max_turns: number;
+        };
+        /** Preview */
+        Preview: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
         };
         /** ProfileLink */
         ProfileLink: {
@@ -729,6 +766,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationInfo"];
+                };
+            };
+        };
+    };
+    history_api_v1_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["History"];
                 };
             };
         };

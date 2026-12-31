@@ -585,6 +585,33 @@ def create_chat(
     return ConversationInfo(id=identifier)
 
 
+class Preview(ConversationInfo):
+    title: str
+
+
+class History(BaseModel):
+    chats: list[Preview]
+    persistent: bool
+    idle_minutes: int
+    retention_hours: int
+    max_turns: int
+
+
+@router.get("/api/v1/history")
+def history(conversations: Store, visitor: Visitor) -> History:
+    try:
+        previews = conversations.previews(visitor)
+    except ConversationExpired as error:
+        raise _expired_conversation_error(forget_visitor=True) from error
+    return History(
+        chats=[Preview(id=i, title=title) for i, title in previews],
+        persistent=conversations.persistent,
+        idle_minutes=conversations.idle // 60,
+        retention_hours=conversations.retention // 3600,
+        max_turns=conversations.limit,
+    )
+
+
 @router.get("/api/v1/conversations")
 def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]:
     try:

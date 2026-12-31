@@ -2663,3 +2663,20 @@ def test_lower_limit_applies_before_first_read_after_restart(
     assert [
         item["content"] for item in client.get("/chat/conversation").json()["messages"]
     ] == ["Discuss BETA", "Topics: ALPHA, BETA"]
+
+
+def test_history_only_previews_owned_questions_and_reports_limits(
+    visitors, preview_app
+):
+    client, other = visitors[:2]
+    chat = client.post("/api/v1/conversations").json()["id"]
+    assert ask_v2(client, chat, "Discuss ALPHA", "first").status_code == 200
+    response = client.get("/api/v1/history")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    history = response.json()
+    assert history["chats"] == [{"id": chat, "title": "Discuss ALPHA"}]
+    assert history["idle_minutes"] == main.config.conversation_idle_minutes
+    assert history["retention_hours"] == main.config.conversation_retention_hours
+    assert history["persistent"] == bool(main.config.conversation_db)
+    assert other.get("/api/v1/history").json()["chats"] == []

@@ -233,6 +233,7 @@ class ConversationStore:
         self.limit = max_turns
         self.idle = idle_seconds
         self.retention = retention_seconds
+        self.persistent = bool(database)
         self.capacity = capacity
         self.now = lambda: time() if database else monotonic()
         self.lock = threading.RLock()
@@ -455,6 +456,23 @@ class ConversationStore:
                 # The previous target expired while other chats survived.
                 raise ConversationExpired
             return owner, Conversation(self, digest(owner), identifier)
+
+    def previews(self, visitor_id: str | None) -> list[tuple[str, str]]:
+        with self.lock:
+            self.cleanup()
+            chats = self._owned(visitor_id)
+            if not chats:
+                return []
+            return self.db.execute(
+                """
+                SELECT id, COALESCE((
+                    SELECT substr(json_extract(payload, '$.question'), 1, 72)
+                    FROM turns WHERE chat=chats.id ORDER BY seq LIMIT 1
+                ), 'Empty chat')
+                FROM chats WHERE owner=? ORDER BY rowid DESC
+                """,
+                (digest(visitor_id or ""),),
+            ).fetchall()
 
     def identifiers(self, visitor_id: str | None) -> list[str]:
         with self.lock:
