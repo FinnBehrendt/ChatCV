@@ -69,7 +69,9 @@ export function History({ history, active, blocked, start, switchChat, remove }:
         <p className="p-4 text-xs">
           {history.persistent ? "Saved on this server." : "In memory until server restart."}
           {" "}Last {history.max_turns} turns per chat. Expires after {history.idle_minutes} minutes
-          of inactivity or {history.retention_hours} hours from creation. Losing browser cookies
+          of inactivity or {history.retention_hours} hours from creation.
+          {history.session_hours != null && ` Login expires after ${history.session_hours} hours.`}
+          {" "}Losing browser cookies
           can end access. Logging out deletes your chats.
         </p>
       </dialog>

@@ -592,6 +592,7 @@ class Preview(ConversationInfo):
 class History(BaseModel):
     chats: list[Preview]
     persistent: bool
+    session_hours: int | None
     idle_minutes: int
     retention_hours: int
     max_turns: int
@@ -606,6 +607,9 @@ def history(conversations: Store, visitor: Visitor) -> History:
     return History(
         chats=[Preview(id=i, title=title) for i, title in previews],
         persistent=conversations.persistent,
+        session_hours=(
+            config.security.session_timeout_hours if is_auth_enabled() else None
+        ),
         idle_minutes=conversations.idle // 60,
         retention_hours=conversations.retention // 3600,
         max_turns=conversations.limit,

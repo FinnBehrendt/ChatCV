@@ -2676,6 +2676,7 @@ def test_history_only_previews_owned_questions_and_reports_limits(
     assert response.headers["Cache-Control"] == "no-store"
     history = response.json()
     assert history["chats"] == [{"id": chat, "title": "Discuss ALPHA"}]
+    assert history["session_hours"] is None
     assert history["idle_minutes"] == main.config.conversation_idle_minutes
     assert history["retention_hours"] == main.config.conversation_retention_hours
     assert history["persistent"] == bool(main.config.conversation_db)

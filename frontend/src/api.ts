@@ -351,6 +351,8 @@ export interface components {
             chats: components["schemas"]["Preview"][];
             /** Persistent */
             persistent: boolean;
+            /** Session Hours */
+            session_hours: number | null;
             /** Idle Minutes */
             idle_minutes: number;
             /** Retention Hours */
