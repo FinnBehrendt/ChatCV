@@ -25,7 +25,7 @@ def test_profile_keyboard(width, scheme, monkeypatch):
         path = request.url.removeprefix("http://testserver")
         assert path.startswith("/v2") or path in {
             "/api/v1/profile",
-            "/api/v1/conversations",
+            "/api/v1/history",
             "/auth/status",
         }
         response = client.get(path)
@@ -43,9 +43,12 @@ def test_profile_keyboard(width, scheme, monkeypatch):
         page.route("**/*", serve)
         page.goto("http://testserver/v2")
         expect(page.get_by_role("heading", name="John Doe")).to_be_visible()
+        expect(page.get_by_role("button", name="Chat history")).to_be_visible()
         for name in [
             "Portfolio",
             "Dark mode",
+            "Chat history",
+            "New chat",
             "Ask the AI assistant",
             "Overview",
             "Projects",
@@ -61,6 +64,12 @@ def test_profile_keyboard(width, scheme, monkeypatch):
                 expect(focus).to_have_attribute(
                     "aria-pressed", str(scheme != "dark").lower()
                 )
+            if name == "Chat history":
+                page.keyboard.press("Enter")
+                expect(page.get_by_role("dialog")).to_be_visible()
+                expect(focus).to_have_accessible_name("Close history")
+                page.keyboard.press("Escape")
+                expect(focus).to_have_accessible_name("Chat history")
             if name == "Projects":
                 page.keyboard.press("Enter")
                 expect(page.get_by_text("Route Watch", exact=True)).to_be_visible()
