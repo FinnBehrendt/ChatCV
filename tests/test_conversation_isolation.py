@@ -2126,7 +2126,9 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     page.get_by_role("button", name="Cancel").click()
     field.press("Enter")
     expect(
-        page.get_by_text("Could you summarize this project?", exact=True)
+        page.get_by_role("region", name="Conversation").get_by_text(
+            "Could you summarize this project?", exact=True
+        )
     ).to_be_visible()
     assert model_server.answer_requests == 1
     assert not model_server.summary_inputs
@@ -2182,7 +2184,7 @@ def test_v2_project_follow_up_source_restore_and_clear(browser_page, width):
         page.get_by_role("link", name="Resume").first.click()
     assert download.value.suggested_filename == "CV.pdf"
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.get_by_role("button", name="Clear conversation").click()
+    delete_current(page)
     expect(page.get_by_text("What else?")).to_have_count(0)
     page.reload()
     expect(field).to_be_visible()
@@ -2207,10 +2209,8 @@ def test_v2_fresh_tabs_share_busy_and_reset(browser_page, model_server):
         expect(second.get_by_role("alert")).to_contain_text("busy")
         expect(waiting).to_have_value("Discuss BETA")
         with first.expect_response("**/api/v1/messages") as pending:
-            second.get_by_role("button", name="Clear conversation").click()
-            expect(
-                first.get_by_role("button", name="Clear conversation")
-            ).to_have_count(0)
+            delete_current(second)
+            expect(first.get_by_role("status")).to_have_count(0)
             model_server.release.set()
         assert pending.value.status == 409
         expect(first.get_by_text("Topics: ALPHA")).to_have_count(0)
@@ -2249,7 +2249,7 @@ def test_v2_expiry_notifies_tabs_and_failed_attempts_stay_editable(
     expect(other.get_by_text("Topics: BETA", exact=True)).to_be_visible()
     expect(other.get_by_text("Discuss BETA")).to_have_count(0)
     page.route("**/api/v1/conversations/*", lambda route: route.abort())
-    page.get_by_role("button", name="Clear conversation").click()
+    delete_current(page)
     expect(page.get_by_role("alert")).to_contain_text("Could not clear")
     expect(page.get_by_text("Topics: BETA")).to_be_visible()
 
@@ -2302,7 +2302,7 @@ def test_v2_restore_failure_requires_retry_and_missing_locks_keep_the_draft(
     page.add_init_script(
         "Object.defineProperty(navigator, 'locks', {value: undefined})"
     )
-    page.route("**/api/v1/conversations", lambda route: route.abort(), times=1)
+    page.route("**/api/v1/history", lambda route: route.abort(), times=1)
     page.goto(page.url + "v2")
     field = page.get_by_role("textbox")
     field.fill("Discuss ALPHA")
@@ -2395,7 +2395,7 @@ def test_v2_stale_tab_recovers_after_deletion_without_broadcast(
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
     other = page.context.new_page()
     other.goto(page.url)
-    other.get_by_role("button", name="Clear conversation").click()
+    delete_current(other)
     expect(other.get_by_text("Topics: ALPHA")).to_have_count(0)
     field.fill("Discuss BETA")
     field.press("Enter")
@@ -2438,7 +2438,7 @@ def test_v2_clear_recovers_when_the_conversation_is_already_gone(
         clock.advance(main.config.conversation_idle_minutes * 60)
         listing = page.url.removesuffix("v2") + "api/v1/conversations"
         assert page.request.get(listing).status == 409
-    page.get_by_role("button", name="Clear conversation").click()
+    delete_current(page)
     expect(answer).to_have_count(0)
     expect(page.get_by_role("alert")).to_have_count(0)
     field.fill("Discuss BETA")
@@ -2460,7 +2460,7 @@ def test_v2_restored_empty_conversation_keeps_the_profile(browser_page, model_se
         page.reload()
     assert restored.value.json()["turns"] == []
     expect(page.get_by_text("I track network reliability.")).to_be_visible()
-    expect(page.get_by_role("button", name="Clear conversation")).to_have_count(0)
+    expect(page.get_by_role("region", name="Conversation")).to_have_count(0)
     model_server.fail_answers = False
     field.fill("Discuss BETA")
     field.press("Enter")
@@ -2482,7 +2482,7 @@ def test_v2_remote_clear_keeps_an_unsent_draft_and_project(browser_page):
     other.get_by_text("Ask about Route Watch ALPHA").click()
     draft = other.get_by_role("textbox")
     draft.fill("An unsent draft")
-    page.get_by_role("button", name="Clear conversation").click()
+    delete_current(page)
     expect(other.get_by_role("alert")).to_contain_text("reset")
     expect(other.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
     expect(draft).to_have_value("An unsent draft")
@@ -2663,3 +2663,304 @@ def test_lower_limit_applies_before_first_read_after_restart(
     assert [
         item["content"] for item in client.get("/chat/conversation").json()["messages"]
     ] == ["Discuss BETA", "Topics: ALPHA, BETA"]
+
+
+def test_history_only_previews_owned_questions_and_reports_limits(
+    visitors, preview_app
+):
+    client, other = visitors[:2]
+    chat = client.post("/api/v1/conversations").json()["id"]
+    assert ask_v2(client, chat, "Discuss ALPHA", "first").status_code == 200
+    response = client.get("/api/v1/history")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    history = response.json()
+    assert history["chats"] == [{"id": chat, "title": "Discuss ALPHA"}]
+    assert history["session_hours"] is None
+    assert history["idle_minutes"] == main.config.conversation_idle_minutes
+    assert history["retention_hours"] == main.config.conversation_retention_hours
+    assert history["persistent"] == bool(main.config.conversation_db)
+    assert other.get("/api/v1/history").json()["chats"] == []
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_v2_history_switches_context_and_restores_selection(browser_page, width):
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 720})
+    page.emulate_media(color_scheme="dark" if width == 320 else "light")
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    field.fill("Private draft")
+    trigger = page.get_by_role("button", name="Chat history")
+    trigger.click()
+    panel = page.get_by_role("dialog")
+    expect(
+        panel.get_by_role("button", name="Discuss ALPHA", exact=True)
+    ).to_have_attribute("aria-current", "true")
+    expect(panel).to_contain_text("inactivity")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(page.get_by_text("Empty chat", exact=True).first).to_be_visible()
+    expect(field).to_have_value("")
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    trigger.click()
+    panel.get_by_role("button", name="Discuss ALPHA", exact=True).click()
+    expect(field).to_have_value("Private draft")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_have_count(0)
+
+
+def delete_current(page):
+    panel = open_history(page)
+    panel.get_by_role("listitem").filter(
+        has=page.locator('[aria-current="true"]')
+    ).get_by_role("button", name="Delete ").click()
+    page.get_by_role("button", name="Delete chat", exact=True).click()
+
+
+def open_history(page):
+    page.get_by_role("button", name="Chat history").click()
+    return page.get_by_role("dialog")
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_delete_only_the_confirmed_chat_across_tabs(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    other = page.context.new_page()
+    other.goto(page.url)
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(page.get_by_text("Empty chat", exact=True).first).to_be_visible()
+    expect(field).to_have_value("")
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    field.fill("Stay here")
+    panel = open_history(page)
+    remove = panel.get_by_role("button", name="Delete Discuss ALPHA")
+    remove.click(timeout=2000)
+    page.get_by_role("button", name="Cancel").click()
+    expect(remove).to_be_focused()
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    remove.click()
+    page.get_by_role("button", name="Delete chat", exact=True).click()
+    expect(other.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
+    expect(other.get_by_text("Topics: BETA", exact=True)).to_have_count(0)
+    expect(field).to_have_value("Stay here")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    expect(
+        open_history(page).get_by_role("button", name="Discuss ALPHA")
+    ).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_background_answer_does_not_replace_selected_chat(
+    browser_page, model_server
+):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    model_server.pause_next_answer = True
+    try:
+        field.fill("Discuss BETA")
+        field.press("Enter")
+        assert model_server.started.wait(timeout=5)
+        with page.expect_response("**/api/v1/messages") as pending:
+            page.get_by_role("button", name="New chat", exact=True).click()
+            expect(field).to_be_editable()
+            field.fill("Separate draft")
+            model_server.release.set()
+        assert pending.value.ok
+        expect(page.get_by_text("Topics: ALPHA, BETA", exact=True)).to_have_count(0)
+        expect(field).to_have_value("Separate draft")
+        open_history(page).get_by_role(
+            "button", name="Discuss ALPHA", exact=True
+        ).click()
+        expect(page.get_by_text("Topics: ALPHA, BETA", exact=True)).to_be_visible()
+        expect(field).to_have_value("")
+    finally:
+        model_server.release.set()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_expired_chat_cannot_redirect_a_retry_to_a_sibling(browser_page, clock):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    field.fill("First draft")
+    clock.advance(60)
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(page.get_by_text("Empty chat", exact=True).first).to_be_visible()
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    field.fill("Second draft")
+    open_history(page).get_by_role("button", name="Discuss ALPHA", exact=True).click()
+    expect(field).to_have_value("First draft")
+    clock.advance(main.config.conversation_idle_minutes * 60 - 60)
+    field.press("Enter")
+    expect(page.get_by_role("alert")).to_contain_text("expired")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_have_count(0)
+    expect(field).to_have_value("First draft")
+    open_history(page).get_by_role("button", name="Discuss BETA", exact=True).click()
+    expect(field).to_have_value("Second draft")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("case", ["switch", "refresh", "new", "delete"])
+def test_v2_history_race(browser_page, clock, case):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    field.fill("First draft")
+    clock.advance(60)
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(page.get_by_text("Empty chat", exact=True).first).to_be_visible()
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    field.fill("Second draft")
+    open_history(page).get_by_role("button", name="Discuss ALPHA", exact=True).click()
+    expect(field).to_have_value("First draft")
+    if case == "new":
+        clock.advance(main.config.conversation_idle_minutes * 60)
+        page.get_by_role("button", name="New chat").click()
+        expect(page.get_by_role("alert")).to_contain_text("expired", timeout=1500)
+        expect(page.get_by_text("Topics: ALPHA")).to_have_count(0)
+        return
+    if case == "delete":
+        delete_current(page)
+        expect(field).to_have_value("Second draft", timeout=1500)
+        return
+    held = []
+    if case == "refresh":
+        page.route(
+            "**/api/v1/conversations/*", lambda route: held.append(route), times=1
+        )
+    else:
+        clock.advance(main.config.conversation_idle_minutes * 60 - 60)
+    with page.expect_request("**/api/v1/conversations/*"):
+        open_history(page).get_by_role(
+            "button", name="Discuss BETA", exact=True
+        ).click()
+    if case == "refresh":
+        other = page.context.new_page()
+        other.goto(page.url)
+        with page.expect_request("**/api/v1/conversations/*"):
+            other.get_by_role("button", name="New chat").click()
+        held[0].continue_()
+    expect(field).to_have_value("Second draft", timeout=1500)
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("browser_page", [True], indirect=True)
+def test_v2_session_history(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    code = page.get_by_label("Invite code")
+    code.fill("shared-code")
+    code.press("Enter")
+    field = page.get_by_role("textbox", name="Ask the AI assistant")
+    page.get_by_role("button", name="New chat").click()
+    expect(page.get_by_text("Empty chat", exact=True).first).to_be_visible()
+    page.get_by_role("button", name="Projects").click()
+    page.get_by_text("Ask about Route Watch ALPHA").click()
+    field.fill("Discuss BETA")
+    page.context.clear_cookies(name="session_token")
+    open_history(page).get_by_role("button", name="Empty chat", exact=True).click()
+    expect(code).to_be_visible()
+    expect(page.get_by_role("alert")).to_contain_text("Log in again")
+    code.fill("shared-code")
+    code.press("Enter")
+    expect(field).to_have_value("Discuss BETA")
+    expect(page.get_by_role("button", name="Remove Route Watch ALPHA")).to_be_visible()
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("browser_page", [True], indirect=True)
+@pytest.mark.parametrize("action", ["queued", "late"])
+def test_history_session_boundary(browser_page, action):
+    page = browser_page
+    page.goto(page.url + "v2")
+
+    def login(tab):
+        code = tab.get_by_label("Invite code")
+        code.fill("shared-code")
+        code.press("Enter")
+        expect(tab.get_by_role("button", name="Log out")).to_be_visible()
+
+    login(page)
+    new = page.get_by_role("button", name="New chat")
+    new.click()
+    expect(new).to_be_enabled()
+    other = page.context.new_page()
+    other.goto(page.url)
+    expect(other.get_by_role("button", name="Log out")).to_be_visible()
+    held = []
+    if action == "queued":
+        page.evaluate("""async () => {
+          await new Promise(ready => {
+            navigator.locks.request("chatcv-visitor-bootstrap", () =>
+              new Promise(resolve => { window.releaseLock = resolve; ready() }))
+          })
+        }""")
+        new.click()
+        expect(new).to_be_disabled()
+        other.get_by_role("button", name="Log out").click()
+        expect(page.get_by_label("Invite code")).to_be_visible()
+    else:
+        page.route("**/api/v1/conversations/*", lambda route: held.append(route))
+        page.context.clear_cookies(name="session_token")
+        with page.expect_request("**/api/v1/conversations/*"):
+            delete_current(page)
+        response = held[0].fetch()
+        assert response.status == 401
+        other.reload()
+    login(other)
+    expect(new).to_be_enabled()
+    if action == "queued":
+        page.evaluate("window.releaseLock()")
+        page.evaluate("navigator.locks.request('chatcv-visitor-bootstrap', () => true)")
+        assert page.request.get(page.url[:-2] + "api/v1/history").json()["chats"] == []
+    else:
+        with page.expect_response("**/api/v1/conversations/*"):
+            held[0].fulfill(response=response)
+        page.get_by_role("button", name="Chat history").click(timeout=2000)
+        expect(page.get_by_role("dialog")).to_be_visible()

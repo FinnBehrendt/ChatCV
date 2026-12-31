@@ -209,3 +209,76 @@ details a {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+.history {
+  justify-content: flex-end;
+  margin-bottom: 1rem;
+}
+.history button:first-child {
+  min-width: 0;
+  max-width: 18rem;
+}
+.history svg {
+  flex: none;
+}
+.history dialog {
+  margin: 0;
+  width: min(23rem, 94vw);
+  max-height: 60dvh;
+  border: 1px solid var(--rule);
+  border-radius: 1.25rem;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  box-shadow: 0 16px 48px #0002;
+}
+.history dialog::backdrop {
+  background: transparent;
+}
+.history ul {
+  padding: 0.5rem;
+  max-height: 30dvh;
+  overflow: auto;
+  border-block: 1px solid var(--rule);
+}
+.history li button:first-child {
+  justify-content: space-between;
+  border: none;
+  border-radius: 0.75rem;
+  width: 100%;
+  max-width: none;
+}
+.history [aria-current=true] {
+  background: var(--tint);
+  color: var(--tone);
+}
+.history p {
+  color: var(--quiet);
+}
+@media (max-width: 640px) {
+  .history dialog {
+    inset: auto 0 1rem !important;
+    margin-inline: auto;
+    max-height: 90dvh;
+  }
+  .history dialog::backdrop {
+    background: #05181388;
+  }
+}
+.history dialog.confirm {
+  margin: auto;
+}
+.history dialog.confirm::backdrop {
+  background: #05181388;
+}
+.history li button + button {
+  padding: 0;
+  border: none;
+}
+.history li button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.history li :focus-visible {
+  outline-offset: -3px;
+}

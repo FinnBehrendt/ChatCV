@@ -180,6 +180,7 @@ the owning login session. A conversation ID or a shared invite alone never grant
 | Method and path | Result |
 | --- | --- |
 | `POST /api/v1/conversations` | Create an empty chat (201) and establish the visitor cookie before inference. |
+| `GET /api/v1/history` | List owned chats newest first, with short question previews, storage mode and configured retention limits. |
 | `GET /api/v1/conversations` | List this visitor's active IDs in creation order. |
 | `GET /api/v1/conversations/{id}` | Read the bounded list of completed turns, including public sources. |
 | `DELETE /api/v1/conversations/{id}` | Delete that chat and invalidate pending answers (204). |
@@ -230,9 +231,13 @@ to the model. It does not verify each claim. If no recognized passage has
 text, the preview reports missing evidence instead of publishing a generated
 claim. The model can still make mistakes when passages are present.
 
-The API supports multiple conversations per visitor. The preview opens the
-first active chat. The original interface starts there and keeps its selection
-across restarts when storage is enabled. Clearing it creates a fresh chat.
+Open **Chat history** above the V2 conversation to switch chats. The check mark
+identifies the current selection. **New chat** creates a separate empty conversation.
+Use the trash button and confirm **Delete chat** to remove just that conversation,
+including any pending answer. The [storage guide](docs/conversations.md)
+explains expiry and what survives a reload. The original interface at `/`
+keeps its own selection and clear action.
+
 Tabs use Web Locks for initial setup and broadcast
 change notifications without sending text or cookies. Login and logout
 invalidate all chats for that visitor. Each conversation counts toward

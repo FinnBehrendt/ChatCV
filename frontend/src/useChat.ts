@@ -45,48 +45,97 @@ async function request<T>(
   return undefined as T;
 }
 
-async function current() {
-  const list = await request<Schema["ConversationInfo"][]>(chats);
-  return list[0]?.id;
+const selection = "chatcv-active";
+
+type Work = {
+  draft: string;
+  project?: string;
+  sending: boolean;
+  notice: string;
+  // Never send an orphaned draft into the oldest surviving conversation.
+  detached?: boolean;
+  attempt?: Schema["Question"] | Schema["Summary"];
+};
+
+function empty(): Work {
+  return { draft: "", sending: false, notice: "" };
 }
 
 export function useChat(enabled: boolean) {
   const [chat, setChat] = useState<Schema["Transcript"]>();
-  const [draft, setDraft] = useState("");
-  const [project, setProject] = useState<string>();
-  const [sending, setSending] = useState(false);
+  const [history, setHistory] = useState<Schema["History"]>();
+  const [work, setWork] = useState(empty);
+  const { draft, project, sending, notice } = work;
+  const saved = useRef(new Map<string, Work>());
+  const active = useRef<string | null>(null);
+  // Pending requests hold a stable work object across switches. React only
+  // receives snapshots, so background completions cannot repaint another chat.
+  const live = useRef({ ...work });
+
+  const update = useCallback((target: Work, changes: Partial<Work>) => {
+    Object.assign(target, changes);
+    if (target === live.current) setWork({ ...target });
+  }, []);
+
+  const setNotice = useCallback((notice: string) => {
+    update(live.current, { notice });
+  }, [update]);
+
+  const pendingSelection = useRef<string | undefined>(undefined);
+  const select = useCallback((id: string | null, next: Work) => {
+    pendingSelection.current = undefined;
+    active.current = id;
+    if (id) {
+      sessionStorage.setItem(selection, id);
+      saved.current.set(id, next);
+    } else sessionStorage.removeItem(selection);
+    live.current = next;
+    setWork({ ...next });
+  }, []);
+
+  const detach = useCallback((reason: "expired" | "reset", keepDraft: boolean, hasSiblings = false) => {
+    const current = live.current;
+    if (active.current) saved.current.delete(active.current);
+    select(null, {
+      ...empty(),
+      detached: hasSiblings,
+      draft: keepDraft ? current.draft : "",
+      project: keepDraft ? current.project : undefined,
+      notice: reviewNotice(reason),
+    });
+    setChat(undefined);
+  }, [select]);
+
   const [access, setAccess] = useState<Access>("loading");
   const [blocked, setBlocked] = useState(false);
-  const [notice, setNotice] = useState("");
-
-  const attempt = useRef<Schema["Question"] | Schema["Summary"] | undefined>(undefined);
   const channel = useRef<BroadcastChannel | null>(null);
   const revision = useRef(0);
   const reads = useRef(0);
 
   // A notice keeps the unsent question and project. Without one, wipe them too.
   const discard = useCallback((keepDraftWith?: string) => {
-    attempt.current = undefined;
     revision.current++;
     reads.current++;
+    saved.current.clear();
+    setHistory(undefined);
     setChat(undefined);
-    setSending(false);
     setBlocked(false);
-    if (keepDraftWith !== undefined) {
-      setNotice(keepDraftWith);
-    } else {
-      setProject(undefined);
-      setDraft("");
-      setNotice("");
-    }
-  }, []);
+    select(null, keepDraftWith === undefined ? empty() : {
+      ...empty(), draft: live.current.draft, project: live.current.project,
+      notice: keepDraftWith,
+    });
+  }, [select]);
 
   const requireLogin = useCallback(() => {
     discard("Your session ended. Log in again to continue.");
     setAccess("locked");
   }, [discard]);
 
-  const restore = useCallback(async () => {
+  const restore = useCallback(async function refresh(
+    preferred?: string,
+    reason: "reset" | "expired" = "reset",
+  ): Promise<void> {
+    if (preferred) pendingSelection.current = preferred;
     const read = ++reads.current;
     let checked: Access = "guest";
     try {
@@ -96,20 +145,32 @@ export function useChat(enabled: boolean) {
       }>("/auth/status");
       if (read !== reads.current) return;
       if (status.auth_enabled && !status.authenticated) {
-        setChat(undefined);
-        setAccess("locked");
+        requireLogin();
         return;
       }
       checked = status.auth_enabled ? "member" : "guest";
-      const id = await current();
-      const data = id
-        ? await request<Schema["Transcript"]>(chats + "/" + id)
-        : undefined;
+      const list = await request<Schema["History"]>("/api/v1/history");
       if (read !== reads.current) return;
+      const owned = new Set(list.chats.map(item => item.id));
+      const wanted = pendingSelection.current ?? active.current ?? sessionStorage.getItem(selection);
+      const lost = active.current && !owned.has(active.current);
+      const id = wanted && owned.has(wanted) ? wanted :
+        lost || live.current.detached ? undefined : list.chats.at(-1)?.id;
+      const data = id ? await request<Schema["Transcript"]>(chats + "/" + id) : undefined;
+      if (read !== reads.current) return;
+      for (const key of saved.current.keys()) {
+        if (!owned.has(key)) saved.current.delete(key);
+      }
+      pendingSelection.current = undefined;
+      if (lost && !id) {
+        detach(reason, !live.current.sending, owned.size > 0);
+      } else if (id && id !== active.current) {
+        select(id, saved.current.get(id) ?? (active.current || live.current.detached ? empty() : live.current));
+      }
+      setHistory(list);
       setAccess(checked);
       setBlocked(false);
-      // An empty conversation has nothing to show, so keep the full profile.
-      setChat(data?.turns.length ? data : undefined);
+      setChat(data);
     } catch (error) {
       if (read !== reads.current) return;
       if (error instanceof Error && error.message === "401") {
@@ -117,15 +178,21 @@ export function useChat(enabled: boolean) {
         return;
       }
       if (error instanceof Error && error.message === "expired") {
+        detach("expired", !live.current.sending, true);
+        saved.current.clear();
+        if (reason !== "expired") {
+          channel.current?.postMessage("expired");
+          return refresh(undefined, "expired");
+        }
         setAccess(checked);
-        discard(reviewNotice("expired"));
-        channel.current?.postMessage("expired");
+        setBlocked(true);
+        setHistory(undefined);
       } else {
         setBlocked(true);
         setNotice("Could not load conversation.");
       }
     }
-  }, [discard, requireLogin]);
+  }, [detach, requireLogin, select, setNotice]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -134,18 +201,18 @@ export function useChat(enabled: boolean) {
     const sync = new BroadcastChannel("chatcv-conversation");
     channel.current = sync;
     sync.onmessage = ({ data }) => {
-      if (data === "expired" || data === "reset") discard(reviewNotice(data));
+      if (data === "expired" && !active.current) detach("expired", true);
       if (data === "auth") {
         setAccess("loading");
         discard();
       }
-      void restore();
+      void restore(undefined, data === "expired" ? "expired" : "reset");
     };
     return () => {
       reads.current++;
       sync.close();
     };
-  }, [enabled, restore, discard]);
+  }, [enabled, restore, discard, detach]);
 
   function retry() {
     setNotice("");
@@ -173,6 +240,37 @@ export function useChat(enabled: boolean) {
     }
   }
 
+  // A queued lock can outlive logout and acquire a different session's cookies.
+  function createChat(version: number) {
+    if (version !== revision.current) return;
+    return request<Schema["ConversationInfo"]>(chats, "POST");
+  }
+
+  async function start() {
+    const version = revision.current;
+    setBlocked(true);
+    try {
+      const created = await navigator.locks.request("chatcv-visitor-bootstrap",
+        () => createChat(version));
+      if (!created || version !== revision.current) return;
+      select(created.id, empty());
+      setChat({ id: created.id, turns: [] });
+      channel.current?.postMessage("turn");
+      await restore(created.id);
+    } catch (error) {
+      if (version !== revision.current) return;
+      if (error instanceof Error && error.message === "401") return requireLogin();
+      if (error instanceof Error && error.message === "expired") {
+        detach("expired", true, true);
+        channel.current?.postMessage("expired");
+        await restore(undefined, "expired");
+        return;
+      }
+      setBlocked(false);
+      setNotice("Could not start a chat. Check available capacity and try again.");
+    }
+  }
+
   async function send(action: "question" | "summary" = "question") {
     if (
       blocked ||
@@ -187,27 +285,35 @@ export function useChat(enabled: boolean) {
       return;
     }
     const version = revision.current;
-    setSending(true);
+    const target = live.current;
+    update(target, { sending: true });
     setNotice("");
     try {
       const id =
         chat?.id ??
         (await navigator.locks.request("chatcv-visitor-bootstrap", async () => {
           if (version !== revision.current) return;
-          return (
-            (await current()) ??
-            (await request<Schema["ConversationInfo"]>(chats, "POST")).id
-          );
+          if (!target.detached) {
+            const current = await request<Schema["ConversationInfo"][]>(chats);
+            if (current.length) return current[0].id;
+          }
+          return (await createChat(version))?.id;
         }));
       if (!id || version !== revision.current) return;
+      if (!active.current) select(id, target);
       reads.current++;
+      if (!chat) {
+        setHistory(list => list && !list.chats.some(item => item.id === id)
+          ? { ...list, chats: [{ id, title: "Empty chat" }, ...list.chats] }
+          : list);
+      }
       setChat((previous) => previous ?? { id, turns: [] });
       const ids = { client_message_id: crypto.randomUUID(), conversation_id: id };
       const question: Schema["Question"] | Schema["Summary"] =
         action === "summary"
           ? { ...ids, action, style: "bullet" }
           : { ...ids, action, project_id: project, text: draft.trim() };
-      const previous = attempt.current;
+      const previous = target.attempt;
       if (
         previous?.conversation_id === id &&
         ((previous.action === "summary" && question.action === "summary" &&
@@ -217,7 +323,7 @@ export function useChat(enabled: boolean) {
       ) {
         question.client_message_id = previous.client_message_id;
       }
-      attempt.current = question;
+      target.attempt = question;
       try {
         await request<Schema["Turn"]>("/api/v1/messages", "POST", question);
       } catch (error) {
@@ -225,26 +331,40 @@ export function useChat(enabled: boolean) {
         if (!(error instanceof Error && error.message === "duplicate"))
           throw error;
       }
-      if (version !== revision.current) return;
-      attempt.current = undefined;
-      if (action === "question") setDraft("");
+      if (version !== revision.current || saved.current.get(id) !== target) return;
+      target.attempt = undefined;
+      if (action === "question") target.draft = "";
       channel.current?.postMessage("turn");
       await restore();
     } catch (error) {
       if (version !== revision.current) return;
+      if (live.current !== target) {
+        if (error instanceof Error && error.message === "401") requireLogin();
+        else if (error instanceof Error && ["404", "409", "expired"].includes(error.message)) {
+          void restore();
+        }
+        else update(target, { notice: "Could not answer. Review your question and try again." });
+        return;
+      }
       if (error instanceof Error && error.message === "401") {
         requireLogin();
         return;
       }
       if (error instanceof Error && error.message === "expired") {
-        discard(reviewNotice("expired"));
+        detach("expired", true, true);
+        // An expired turn can still leave an expired visitor cookie.
+        // Consume its cleanup response before allowing another bootstrap.
+        setBlocked(true);
+        await restore();
         channel.current?.postMessage("expired");
         return;
       }
       if (error instanceof Error && ["404", "409"].includes(error.message)) {
-        discard(reviewNotice("reset"));
+        detach("reset", true, true);
+        await restore();
         return;
       }
+      if (error instanceof Error && error.message === "busy") void restore();
       if (error instanceof Error && error.message === "capacity") {
         setNotice(
           "Conversation capacity is temporarily full. Try again later.",
@@ -258,15 +378,16 @@ export function useChat(enabled: boolean) {
               "Could not answer. Review your question and try again."),
       );
     } finally {
-      if (version === revision.current) setSending(false);
+      if (version === revision.current) update(target, { sending: false });
     }
   }
 
-  async function clear() {
-    if (!chat) return;
+  async function clear(id: string) {
+    const version = revision.current;
     try {
-      await request(chats + "/" + chat.id, "DELETE");
+      await request(chats + "/" + id, "DELETE");
     } catch (error) {
+      if (version !== revision.current) return;
       const code = error instanceof Error ? error.message : "";
       if (code === "401") {
         requireLogin();
@@ -278,8 +399,14 @@ export function useChat(enabled: boolean) {
         return;
       }
     }
-    discard();
-    channel.current?.postMessage("reset");
+    if (version !== revision.current) return;
+    saved.current.delete(id);
+    if (active.current === id) {
+      select(null, empty());
+      setChat(undefined);
+    }
+    channel.current?.postMessage("turn");
+    await restore();
   }
 
   return {
@@ -289,9 +416,12 @@ export function useChat(enabled: boolean) {
     authenticate,
     chat,
     draft,
-    setDraft,
+    history,
+    start,
+    switchChat: restore,
+    setDraft: (draft: string) => update(live.current, { draft }),
     project,
-    setProject,
+    setProject: (project?: string) => update(live.current, { project }),
     send,
     sending,
     clear,
