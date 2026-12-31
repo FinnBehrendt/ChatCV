@@ -103,7 +103,7 @@ export function Profile({ profile }: { profile: Data }) {
       <main className="m-auto w-full max-w-2xl px-5 py-10 text-center">
         {history && (
           <History history={history} active={chat?.id} blocked={blocked}
-            start={start} switchChat={switchChat} />
+            start={start} switchChat={switchChat} remove={clear} />
         )}
         {chat?.turns.length || sending ? (
           <>
@@ -112,7 +112,6 @@ export function Profile({ profile }: { profile: Data }) {
                 {initials.toLowerCase()}
               </span>
               <h1>{profile.name}</h1>
-              <button onClick={clear}>Clear conversation</button>
             </div>
             <Transcript turns={chat?.turns ?? []} projects={profile.project_options} />
           </>

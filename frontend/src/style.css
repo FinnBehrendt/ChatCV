@@ -265,3 +265,20 @@ details a {
     background: #05181388;
   }
 }
+.history dialog.confirm {
+  margin: auto;
+}
+.history dialog.confirm::backdrop {
+  background: #05181388;
+}
+.history li button + button {
+  padding: 0;
+  border: none;
+}
+.history li button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.history li :focus-visible {
+  outline-offset: -3px;
+}

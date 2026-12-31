@@ -96,3 +96,31 @@ can revive deleted messages and unexpired revoked sessions. Invalidate those
 sessions before opening traffic, for example by deleting all sessions with
 foreign keys enabled while offline, which also removes invited chats.
 Apply the same deletion and retention policy to all backup copies.
+
+## Working with multiple chats in V2
+
+Open **Chat history** in the chat header. On a phone the same list opens
+over the page. Press Escape or use the close button to return. **New chat**
+allocates a separate slot immediately. Even an empty chat counts toward
+capacity. A failed first question leaves an empty chat available for retry.
+
+Each tab remembers its selected ID in session storage. The server verifies
+ownership before returning previews or messages. A tab without a selection
+starts with the oldest available chat. Reload restores completed messages
+and their sources. Unsent drafts and selected projects stay in tab memory
+per chat and disappear on reload. Switching during generation leaves the
+request running in its original chat. A second submission to that chat may
+return busy. Other chats can still receive questions.
+
+The history list shows the first retained question (up to 72 characters)
+or an empty-chat label. Titles can change as older turns leave the window.
+The panel reports the storage mode, turn limit and both chat deadlines.
+Reading history does not extend a deadline. Use the trash button beside the
+intended chat, check its title and confirm **Delete chat**. A pending
+generation may continue on the provider but cannot commit to a deleted chat.
+The original interface and V2 share ownership. Deleting a chat affects
+every tab viewing it. Change signals contain no drafts or transcript text.
+
+The history endpoint is additive. This interface requires the matching API
+and frontend build. It introduces no configuration or database migration.
+Redeploy the previous build with its matching API to roll back the selector.
