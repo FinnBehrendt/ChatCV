@@ -81,7 +81,9 @@ export function useChat(enabled: boolean) {
     update(live.current, { notice });
   }, [update]);
 
+  const pendingSelection = useRef<string | undefined>(undefined);
   const select = useCallback((id: string | null, next: Work) => {
+    pendingSelection.current = undefined;
     active.current = id;
     if (id) {
       sessionStorage.setItem(selection, id);
@@ -129,7 +131,11 @@ export function useChat(enabled: boolean) {
     setAccess("locked");
   }, [discard]);
 
-  const restore = useCallback(async (preferred?: string, reason: "reset" | "expired" = "reset") => {
+  const restore = useCallback(async function refresh(
+    preferred?: string,
+    reason: "reset" | "expired" = "reset",
+  ): Promise<void> {
+    if (preferred) pendingSelection.current = preferred;
     const read = ++reads.current;
     let checked: Access = "guest";
     try {
@@ -139,15 +145,14 @@ export function useChat(enabled: boolean) {
       }>("/auth/status");
       if (read !== reads.current) return;
       if (status.auth_enabled && !status.authenticated) {
-        discard();
-        setAccess("locked");
+        requireLogin();
         return;
       }
       checked = status.auth_enabled ? "member" : "guest";
       const list = await request<Schema["History"]>("/api/v1/history");
       if (read !== reads.current) return;
       const owned = new Set(list.chats.map(item => item.id));
-      const wanted = preferred ?? active.current ?? sessionStorage.getItem(selection);
+      const wanted = pendingSelection.current ?? active.current ?? sessionStorage.getItem(selection);
       const lost = active.current && !owned.has(active.current);
       const id = wanted && owned.has(wanted) ? wanted :
         lost || live.current.detached ? undefined : list.chats.at(-1)?.id;
@@ -156,10 +161,11 @@ export function useChat(enabled: boolean) {
       for (const key of saved.current.keys()) {
         if (!owned.has(key)) saved.current.delete(key);
       }
-      if (lost) {
+      pendingSelection.current = undefined;
+      if (lost && !id) {
         detach(reason, !live.current.sending, owned.size > 0);
       } else if (id && id !== active.current) {
-        select(id, saved.current.get(id) ?? (active.current ? empty() : live.current));
+        select(id, saved.current.get(id) ?? (active.current || live.current.detached ? empty() : live.current));
       }
       setHistory(list);
       setAccess(checked);
@@ -172,16 +178,21 @@ export function useChat(enabled: boolean) {
         return;
       }
       if (error instanceof Error && error.message === "expired") {
+        detach("expired", !live.current.sending, true);
+        saved.current.clear();
+        if (reason !== "expired") {
+          channel.current?.postMessage("expired");
+          return refresh(undefined, "expired");
+        }
         setAccess(checked);
-        detach("expired", true);
-        setBlocked(false);
+        setBlocked(true);
         setHistory(undefined);
       } else {
         setBlocked(true);
         setNotice("Could not load conversation.");
       }
     }
-  }, [detach, discard, requireLogin, select, setNotice]);
+  }, [detach, requireLogin, select, setNotice]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -229,13 +240,19 @@ export function useChat(enabled: boolean) {
     }
   }
 
+  // A queued lock can outlive logout and acquire a different session's cookies.
+  function createChat(version: number) {
+    if (version !== revision.current) return;
+    return request<Schema["ConversationInfo"]>(chats, "POST");
+  }
+
   async function start() {
     const version = revision.current;
     setBlocked(true);
     try {
       const created = await navigator.locks.request("chatcv-visitor-bootstrap",
-        () => request<Schema["ConversationInfo"]>(chats, "POST"));
-      if (version !== revision.current) return;
+        () => createChat(version));
+      if (!created || version !== revision.current) return;
       select(created.id, empty());
       setChat({ id: created.id, turns: [] });
       channel.current?.postMessage("turn");
@@ -243,6 +260,12 @@ export function useChat(enabled: boolean) {
     } catch (error) {
       if (version !== revision.current) return;
       if (error instanceof Error && error.message === "401") return requireLogin();
+      if (error instanceof Error && error.message === "expired") {
+        detach("expired", true, true);
+        channel.current?.postMessage("expired");
+        await restore(undefined, "expired");
+        return;
+      }
       setBlocked(false);
       setNotice("Could not start a chat. Check available capacity and try again.");
     }
@@ -274,8 +297,7 @@ export function useChat(enabled: boolean) {
             const current = await request<Schema["ConversationInfo"][]>(chats);
             if (current.length) return current[0].id;
           }
-          if (version !== revision.current) return;
-          return (await request<Schema["ConversationInfo"]>(chats, "POST")).id;
+          return (await createChat(version))?.id;
         }));
       if (!id || version !== revision.current) return;
       if (!active.current) select(id, target);
@@ -365,6 +387,7 @@ export function useChat(enabled: boolean) {
     try {
       await request(chats + "/" + id, "DELETE");
     } catch (error) {
+      if (version !== revision.current) return;
       const code = error instanceof Error ? error.message : "";
       if (code === "401") {
         requireLogin();
