@@ -24,7 +24,7 @@ needs write access to that directory, including journal files. Use local disk.
 The base Compose file alone always starts in memory. No previous in-memory
 history, analytics or vector data is imported.
 
-Startup creates schema version 2 or automatically upgrades version 1 in a
+Startup creates schema version 3 or automatically upgrades versions 1 and 2 in a
 transaction. The `user_version` pragma records the schema version. Unknown versions fail
 startup. Stop the old process and back up the file before upgrading. Keep
 the previous image and its matching backup together. To roll back, stop
@@ -88,7 +88,7 @@ sqlite3 chat.sqlite3 ".backup '/private/backup/chat.sqlite3'"
 sqlite3 -readonly /private/backup/chat.sqlite3 'PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA user_version;'
 ```
 
-Expect `ok`, no foreign key violations and version `2`. Restore into a fresh
+Expect `ok`, no foreign key violations and version `3`. Restore into a fresh
 empty directory with the original permissions and the same database name.
 Keep old journal files away from the restored file. Start one worker and
 verify the health endpoint and a synthetic chat. Restoring an older backup
@@ -121,6 +121,61 @@ generation may continue on the provider but cannot commit to a deleted chat.
 The original interface and V2 share ownership. Deleting a chat affects
 every tab viewing it. Change signals contain no drafts or transcript text.
 
-The history endpoint is additive. This interface requires the matching API
-and frontend build. It introduces no configuration or database migration.
-Redeploy the previous build with its matching API to roll back the selector.
+Deploy the matching API and frontend together. Upgrading to version 3 adds
+review eligibility and references to retained turns. All pre-upgrade chats
+start without review eligibility. Earlier binaries reject the new schema.
+Use the matching pre-upgrade backup to roll back.
+
+## Local operator review
+
+Set `REVIEW_MODE` in the environment or `.env` and restart the single worker.
+Use the same configuration, invite list, clock, candidate and database for
+the application and the command. Keep a separate database per deployment.
+The report requires persistent storage. The default in-memory service has
+no file to inspect and the command exits unsuccessfully. Sharing still
+follows the same rules in memory and disappears on restart.
+
+| Mode | What the operator report can show | Visitor control in V2 |
+| --- | --- | --- |
+| `stats` (default) | Counts of retained completed turns and distinct chats with matching turns | No text controls |
+| `questions` | Counts and individually approved questions | Choose **Share question** under a completed question. **Withdraw question** removes it. Answers and summaries stay out. |
+| `full` | Counts and authorized retained V2 questions, answers and summaries in sequence | Choose **New chat**, read the notice and choose **Share this chat** before sending anything. Leaving it off allows ordinary use. **Withdraw chat** stops access to the whole chat, including future turns. |
+
+Only newly created V2 chats are eligible for the configured scope. Switching
+modes on startup retires previous grants and eligibility, even if switched
+back. A nonempty private chat cannot be opted into full review. Completing
+a legacy submission in a full-mode chat cancels full eligibility. A chat
+grant includes later completed messages from other tabs in the same visit.
+Keep visitor cookies private. Avoid putting secrets in shared text. Visitors
+can withdraw while they still own the chat or delete it via Chat history.
+The controls govern this local report only. They do not authorize tracing,
+evaluation, training or job matching. Review runs independently of MLflow.
+
+Run locally from the project directory as the service operator. Omit either
+filter for all UTC completion days or all projects. The project is the exact
+ID stored on that turn. A filtered conversation contains only matched turns.
+
+```sh
+pixi run --locked python -m app.review
+pixi run --locked python -m app.review --date 2026-12-01 --project sky
+docker compose -f docker-compose.yml -f docker-compose.history.yml exec -T chatcv python -m app.review
+```
+
+The JSON snapshot contains `chats`, `turns` and `items`. Chat numbers group
+answers within this run only. Treat output as untrusted visitor data. Use a
+private terminal and keep output out of logs, redirects and shared consoles.
+No report server or second transcript store is required. Only grant metadata
+references existing chat and turn rows. The command opens SQLite read-only,
+checks the schema, mode, chat deadlines, session validity and active invites,
+and skips expired data even before cleanup. It cannot inspect a missing or
+in-memory database. Deletion, logout and window eviction cascade to grants.
+Withdrawal affects subsequent snapshots. It cannot recall prior output.
+Protect host and backup access because anyone with file access can read
+raw history outside this interface. Before restoring a backup discard stale
+grants and eligibility by starting in stats mode before enabling traffic.
+
+Before accepting real visitors, validate the notice, retention, withdrawal
+process, host permissions and backup policy on a disposable deployment.
+Try two synthetic visitors in each mode, share from one, inspect the filtered
+report, withdraw, delete and let a session expire. Verify the other visitor
+cannot manage the first chat and check the report again after a mode change.
