@@ -2159,6 +2159,28 @@ def test_v2_confirm_summary_and_follow_up_after_reload(browser_page, model_serve
     assert len(model_server.summary_inputs) == 1
 
 
+def capture_next_stream(page):
+    # Chromium may discard streaming bodies before Playwright can read them.
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+            const response = await original(...args);
+            if (response.url.endsWith("/api/v1/messages")) {
+                window.fetch = original;
+                window.messageBody = response.clone().text();
+            }
+            return response;
+        };
+    }""")
+
+
+def stream_events(page):
+    page.wait_for_function("window.messageBody !== undefined")
+    return [
+        json.loads(line) for line in page.evaluate("window.messageBody").splitlines()
+    ]
+
+
 @pytest.mark.browser
 @pytest.mark.usefixtures("preview_app")
 @pytest.mark.parametrize("width", [360, 1280])
@@ -2203,16 +2225,18 @@ def test_v2_fresh_tabs_share_busy_and_reset(browser_page, model_server):
     model_server.pause_next_answer = True
     try:
         first.get_by_role("textbox").fill("Discuss ALPHA")
+        capture_next_stream(first)
         first.get_by_role("button", name="Send").click()
         assert model_server.started.wait(timeout=5)
         waiting.press("Enter")
         expect(second.get_by_role("alert")).to_contain_text("busy")
         expect(waiting).to_have_value("Discuss BETA")
-        with first.expect_response("**/api/v1/messages") as pending:
-            delete_current(second)
-            expect(first.get_by_role("status")).to_have_count(0)
-            model_server.release.set()
-        assert pending.value.status == 409
+        delete_current(second)
+        expect(first.get_by_role("status")).to_have_count(0)
+        model_server.release.set()
+        frames = stream_events(first)
+        assert [f["event"] for f in frames] == ["start", "progress", "error"]
+        assert frames[-1]["status"] == 409
         expect(first.get_by_text("Topics: ALPHA")).to_have_count(0)
     finally:
         model_server.release.set()
@@ -2279,13 +2303,15 @@ def test_v2_login_and_logout_discard_pending_turns_across_tabs(
     model_server.pause_next_answer = True
     try:
         field.fill("Discuss BETA")
+        capture_next_stream(page)
         field.press("Enter")
         assert model_server.started.wait(timeout=5)
-        with page.expect_response("**/api/v1/messages") as pending:
-            other.get_by_role("button", name="Log out").click()
-            expect(code).to_be_visible()
-            model_server.release.set()
-        assert pending.value.status == 409
+        other.get_by_role("button", name="Log out").click()
+        expect(code).to_be_visible()
+        model_server.release.set()
+        frames = stream_events(page)
+        assert [f["event"] for f in frames] == ["start", "progress", "error"]
+        assert frames[-1]["status"] == 409
         for tab in (page, other):
             expect(tab.get_by_text("Topics: ALPHA")).to_have_count(0)
             expect(tab.get_by_label("Invite code")).to_be_visible()
@@ -2786,14 +2812,14 @@ def test_v2_background_answer_does_not_replace_selected_chat(
     model_server.pause_next_answer = True
     try:
         field.fill("Discuss BETA")
+        capture_next_stream(page)
         field.press("Enter")
         assert model_server.started.wait(timeout=5)
-        with page.expect_response("**/api/v1/messages") as pending:
-            page.get_by_role("button", name="New chat", exact=True).click()
-            expect(field).to_be_editable()
-            field.fill("Separate draft")
-            model_server.release.set()
-        assert pending.value.ok
+        page.get_by_role("button", name="New chat", exact=True).click()
+        expect(field).to_be_editable()
+        field.fill("Separate draft")
+        model_server.release.set()
+        assert stream_events(page)[-1]["event"] == "complete"
         expect(page.get_by_text("Topics: ALPHA, BETA", exact=True)).to_have_count(0)
         expect(field).to_have_value("Separate draft")
         open_history(page).get_by_role(
@@ -3036,15 +3062,17 @@ def test_v2_bootstrap_requires_visible_sharing_status(
     second.wait_for_function("window.historyReads === 2")
     expect(first.get_by_role("button", name="Withdraw chat")).to_be_visible()
     expect(second.get_by_text("Sharing is on.", exact=False)).to_have_count(0)
-    with second.expect_response("**/api/v1/messages") as rejected:
+    capture_next_stream(second)
+    with second.expect_request("**/api/v1/messages") as rejected:
         if action == "question":
             field.press("Enter")
         else:
             second.get_by_role("button", name="Summary", exact=True).click()
             second.get_by_role("button", name="Generate summary").click()
-    assert rejected.value.status == 409
-    assert rejected.value.headers["x-conversation-status"] == "review_changed"
-    assert rejected.value.request.post_data_json["expected_full"] is False
+    frames = stream_events(second)
+    assert frames[-1]["event"] == "error"
+    assert frames[-1]["code"] == "review_changed"
+    assert rejected.value.post_data_json["expected_full"] is False
     expect(second.get_by_role("alert")).to_contain_text("Sharing changed")
     expect(second.get_by_role("button", name="Withdraw chat")).to_be_enabled()
     second.evaluate("window.resumeHistory()")
@@ -3096,3 +3124,29 @@ def test_v2_lost_sharing_response_blocks_generation_until_reconciled(
         send.click()
     assert confirmed.value.post_data_json["expected_full"] is True
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_stop_keeps_draft_and_discards_late_answer(browser_page, model_server):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    model_server.pause_next_answer = True
+    try:
+        field.fill("Discuss ALPHA")
+        with page.expect_request("**/api/v1/messages"):
+            field.press("Enter")
+        assert model_server.started.wait(timeout=5)
+        expect(page.get_by_role("status")).to_contain_text("Generating", timeout=2000)
+        page.get_by_role("button", name="Stop answer").click()
+        expect(field).to_have_value("Discuss ALPHA")
+        expect(page.get_by_role("button", name="Stop answer")).to_have_count(0)
+    finally:
+        model_server.release.set()
+    field.fill("Discuss BETA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()

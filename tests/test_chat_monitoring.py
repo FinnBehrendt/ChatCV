@@ -1222,3 +1222,64 @@ def test_slow_stream_consumer_does_not_hold_admission(client, pilot):
     assert frames == ["start", "progress", "content", "complete"]
     assert len(pilot.receiver.reports) == 2
     assert sum(report.selected for report in pilot.receiver.reports) == 1
+
+
+@pytest.mark.parametrize(
+    ("accept", "media"),
+    [
+        ("*/*", "application/json"),
+        ("application/x-ndjson;q=0", "application/json"),
+        ("application/json, application/x-ndjson", "application/json"),
+        ("application/json;q=0.1, application/x-ndjson;q=0.8", "application/x-ndjson"),
+    ],
+)
+def test_stream_requires_an_explicit_preference(client, pilot, accept, media):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    response = client.post(
+        MESSAGES, json=question(identifier), headers={"Accept": accept}
+    )
+    assert response.headers["content-type"] == media
+    assert "Accept" in response.headers["vary"]
+
+
+def test_only_owner_can_stop_pending_stream_before_review_or_scoring(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    started, release = Event(), Event()
+    frames = []
+
+    def delayed(data):
+        started.set()
+        assert release.wait(timeout=5)
+        return {"answer": ANSWER, "context": DOCUMENTS}
+
+    pilot.pipeline.qa_chain = RunnableLambda(delayed)
+    request = client.build_request(
+        "POST", MESSAGES, headers=STREAM, json=question(identifier)
+    )
+
+    async def send(message):
+        if message.get("body"):
+            frames.append(json.loads(message["body"]))
+
+    async def run():
+        pending = asyncio.create_task(stream_asgi(request, asyncio.Event().wait, send))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
+            other = TestClient(main.app, base_url="http://localhost")
+            other.post(CHATS)
+            assert other.delete(path).status_code == 404
+            assert client.delete(path).status_code == 204
+            await asyncio.wait_for(pending, 2)
+        finally:
+            release.set()
+
+    asyncio.run(run())
+    assert [f["event"] for f in frames] == ["start", "progress", "error"]
+    assert frames[-1]["code"] == "aborted"
+    (report,) = pilot.receiver.reports
+    assert report.outcome == "aborted" and report.content is None
+    transcript = client.get(f"{CHATS}/{identifier}").json()
+    assert transcript["turns"] == [] and transcript["review"]["questions"] == []
