@@ -47,6 +47,12 @@ def public_sources(documents: list[Document]) -> list[Source]:
     return result
 
 
+class ReviewStatus(BaseModel):
+    mode: Literal["stats", "questions", "full"] = "stats"
+    questions: list[str] = []
+    full: bool = False
+
+
 class Turn(BaseModel):
     type: Literal["answer", "summary"]
     request_id: str

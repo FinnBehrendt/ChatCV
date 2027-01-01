@@ -31,7 +31,7 @@ from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
 )
-from app.modules.messages import Question, Summary, Turn
+from app.modules.messages import Question, ReviewStatus, Summary, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation
@@ -553,6 +553,7 @@ class ConversationInfo(BaseModel):
 
 
 class Transcript(ConversationInfo):
+    review: ReviewStatus
     turns: list[Turn]
 
 
@@ -627,12 +628,36 @@ def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]
 @router.get("/api/v1/conversations/{identifier}")
 def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transcript:
     try:
-        turns = conversations.resolve(visitor, identifier).transcript()
+        chat = conversations.resolve(visitor, identifier)
+        with conversations.lock:
+            turns = chat.transcript()
+            review = chat.review_status()
     except KeyError as error:
         raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
-    return Transcript(id=identifier, turns=turns)
+    return Transcript(id=identifier, turns=turns, review=review)
+
+
+class Sharing(BaseModel, extra="forbid"):
+    enabled: bool
+    client_message_id: str | None = None
+
+
+@router.put("/api/v1/conversations/{identifier}/review", status_code=204)
+def update_review(
+    identifier: str, sharing: Sharing, conversations: Store, visitor: Visitor
+) -> None:
+    try:
+        conversations.resolve(visitor, identifier).share(
+            sharing.enabled, sharing.client_message_id
+        )
+    except KeyError as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ConversationExpired as error:
+        raise _expired_conversation_error() from error
+    except ValueError as error:
+        raise HTTPException(409, "Sharing unavailable") from error
 
 
 @router.delete("/api/v1/conversations/{identifier}", status_code=204)

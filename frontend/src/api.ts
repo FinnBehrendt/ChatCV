@@ -218,6 +218,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{identifier}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Review */
+        put: operations["update_review_api_v1_conversations__identifier__review_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/messages": {
         parameters: {
             query?: never;
@@ -439,6 +456,32 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** ReviewStatus */
+        ReviewStatus: {
+            /**
+             * Mode
+             * @default stats
+             * @enum {string}
+             */
+            mode: "stats" | "questions" | "full";
+            /**
+             * Questions
+             * @default []
+             */
+            questions: string[];
+            /**
+             * Full
+             * @default false
+             */
+            full: boolean;
+        };
+        /** Sharing */
+        Sharing: {
+            /** Enabled */
+            enabled: boolean;
+            /** Client Message Id */
+            client_message_id?: string | null;
+        };
         /** Source */
         Source: {
             /**
@@ -470,6 +513,7 @@ export interface components {
         Transcript: {
             /** Id */
             id: string;
+            review: components["schemas"]["ReviewStatus"];
             /** Turns */
             turns: components["schemas"]["Turn"][];
         };
@@ -833,6 +877,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_review_api_v1_conversations__identifier__review_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Sharing"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {
