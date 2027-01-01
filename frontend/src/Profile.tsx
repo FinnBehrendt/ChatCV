@@ -214,7 +214,7 @@ export function Profile({ profile }: { profile: Data }) {
                     className="send"
                     aria-label="Send"
                     disabled={
-                      blocked ||
+                      blocked || sharing ||
                       access === "loading" ||
                       sending ||
                       !draft.trim()
@@ -261,7 +261,7 @@ export function Profile({ profile }: { profile: Data }) {
           {detail === "summary" && canSummarize && (
             <>
               <p>Generate a professional summary of the full profile from the candidate’s documents?</p>
-              <button disabled={blocked || sending} onClick={() => {
+              <button disabled={blocked || sharing || sending} onClick={() => {
                 setDetail(null);
                 void send("summary");
               }}>Generate summary</button>

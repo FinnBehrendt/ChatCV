@@ -52,6 +52,7 @@ type Work = {
   draft: string;
   project?: string;
   sending: boolean;
+  sharing?: "pending" | "checking";
   notice: string;
   // Never send an orphaned draft into the oldest surviving conversation.
   detached?: boolean;
@@ -168,6 +169,10 @@ export function useChat(enabled: boolean) {
       } else if (id && id !== active.current) {
         select(id, saved.current.get(id) ?? (active.current || live.current.detached ? empty() : live.current));
       }
+      // Only a read started after a completed write can confirm its outcome.
+      if (data && live.current.sharing === "checking") {
+        update(live.current, { sharing: undefined });
+      }
       setHistory(list);
       setAccess(checked);
       setBlocked(false);
@@ -193,7 +198,7 @@ export function useChat(enabled: boolean) {
         setNotice("Could not load conversation.");
       }
     }
-  }, [detach, requireLogin, select, setNotice]);
+  }, [detach, requireLogin, select, setNotice, update]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -275,7 +280,8 @@ export function useChat(enabled: boolean) {
   async function send(action: "question" | "summary" = "question") {
     if (
       blocked ||
-      sending ||
+      live.current.sharing ||
+      live.current.sending ||
       (action === "question" && !draft.trim()) ||
       access === "loading" ||
       access === "locked"
@@ -300,7 +306,7 @@ export function useChat(enabled: boolean) {
           }
           return (await createChat(version))?.id;
         }));
-      if (!id || version !== revision.current) return;
+      if (!id || version !== revision.current || target !== live.current) return;
       if (!active.current) select(id, target);
       reads.current++;
       if (!chat) {
@@ -309,7 +315,12 @@ export function useChat(enabled: boolean) {
           : list);
       }
       setChat((previous) => previous ?? { id, turns: [], review: privateReview });
-      const ids = { client_message_id: crypto.randomUUID(), conversation_id: id };
+      // An implicit bootstrap target has never shown a sharing notice.
+      const ids = {
+        client_message_id: crypto.randomUUID(),
+        conversation_id: id,
+        expected_full: chat?.review.full ?? false,
+      };
       const question: Schema["Question"] | Schema["Summary"] =
         action === "summary"
           ? { ...ids, action, style: "bullet" }
@@ -339,6 +350,14 @@ export function useChat(enabled: boolean) {
       await restore();
     } catch (error) {
       if (version !== revision.current) return;
+      if (error instanceof Error && error.message === "review_changed") {
+        update(target, {
+          sharing: "checking",
+          notice: "Sharing changed. Check the sharing status before sending again.",
+        });
+        await restore();
+        return;
+      }
       if (live.current !== target) {
         if (error instanceof Error && error.message === "401") requireLogin();
         else if (error instanceof Error && ["404", "409", "expired"].includes(error.message)) {
@@ -383,22 +402,23 @@ export function useChat(enabled: boolean) {
     }
   }
 
-  const [sharing, setSharing] = useState(false);
-
   async function share(enabled: boolean, client_message_id?: string) {
-    if (!chat || sharing) return;
     const target = live.current;
-    setSharing(true);
-    update(target, { notice: "" });
+    if (!chat || target.sharing) return;
+    const version = revision.current;
+    update(target, { sharing: "pending", notice: "" });
     try {
       await request(chats + "/" + chat.id + "/review", "PUT", { enabled, client_message_id });
-      channel.current?.postMessage("turn");
-      await restore();
-    } catch {
-      update(target, { notice: "Could not confirm sharing. Reload to check and try again." });
-    } finally {
-      setSharing(false);
+    } catch (error) {
+      if (version !== revision.current) return;
+      if (error instanceof Error && error.message === "401") return requireLogin();
+      // A lost response can hide a committed change. Re-read even on failure.
+      update(target, { notice: "Could not confirm sharing. Check the sharing status." });
     }
+    if (version !== revision.current) return;
+    update(target, { sharing: "checking" });
+    channel.current?.postMessage("turn");
+    await restore();
   }
 
   async function clear(id: string) {
@@ -437,7 +457,7 @@ export function useChat(enabled: boolean) {
     draft,
     history,
     start,
-    share, sharing,
+    share, sharing: Boolean(work.sharing),
     switchChat: restore,
     setDraft: (draft: string) => update(live.current, { draft }),
     project,

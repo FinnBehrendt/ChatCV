@@ -451,6 +451,11 @@ export interface components {
             action: "question";
             /** Project Id */
             project_id?: string | null;
+            /**
+             * Expected Full
+             * @default false
+             */
+            expected_full: boolean;
             /** Conversation Id */
             conversation_id: string;
             /** Client Message Id */
@@ -506,6 +511,11 @@ export interface components {
              * @constant
              */
             style: "bullet";
+            /**
+             * Expected Full
+             * @default false
+             */
+            expected_full: boolean;
             /** Conversation Id */
             conversation_id: string;
             /** Client Message Id */

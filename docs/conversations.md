@@ -24,8 +24,10 @@ needs write access to that directory, including journal files. Use local disk.
 The base Compose file alone always starts in memory. No previous in-memory
 history, analytics or vector data is imported.
 
-Startup creates schema version 3 or automatically upgrades versions 1 and 2 in a
-transaction. The `user_version` pragma records the schema version. Unknown versions fail
+Startup creates schema version 3. An upgrade from version 1 commits the
+version 2 selection column first, then adds the version 3 review tables in
+a second transaction. Version 2 needs only the latter transaction. The
+`user_version` pragma records the schema version. Unknown versions fail
 startup. Stop the old process and back up the file before upgrading. Keep
 the previous image and its matching backup together. To roll back, stop
 the new process and restore that pair, or remove the override and recreate
@@ -150,6 +152,19 @@ Keep visitor cookies private. Avoid putting secrets in shared text. Visitors
 can withdraw while they still own the chat or delete it via Chat history.
 The controls govern this local report only. They do not authorize tracing,
 evaluation, training or job matching. Review runs independently of MLflow.
+When monitoring is disabled and `logging.analytics_enabled` is true, existing
+chat analytics can still log up to 200 query characters and 500 response
+characters independently of review permissions. Withdrawal and chat deletion
+do not erase these separate logs.
+
+The owning visitor can send `PUT /api/v1/conversations/{id}/review` with
+`enabled` and the completed question's `client_message_id` for a single
+question, or omit the ID for the entire chat. Success returns 204. An
+unavailable scope or ineligible grant returns 409. V2 question and summary
+requests accept an optional boolean `expected_full` (default `false`). Send
+the full-chat sharing state shown to the visitor. On a mismatch the server
+returns 409 with `X-Conversation-Status: review_changed`. Reload the chat
+and let the visitor confirm the current state before sending again.
 
 Run locally from the project directory as the service operator. Omit either
 filter for all UTC completion days or all projects. The project is the exact

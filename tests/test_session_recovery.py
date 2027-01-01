@@ -139,23 +139,63 @@ def test_idle_reset_commits_before_reporting_expiry(site, monkeypatch):
     assert client.post("/chat/conversation").status_code == 204
 
 
-def test_v1_upgrade_keeps_legacy_selection_after_clear_and_restart(tmp_path):
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("mode", ["questions", "full"])
+def test_upgrade_keeps_old_chats_private(tmp_path, monkeypatch, version, mode):
     import sqlite3
     from contextlib import closing
 
+    from app.modules.messages import Turn
+
     path = tmp_path / "synthetic.db"
+    backup = tmp_path / "backup.db"
 
     def connect() -> conversations.ConversationStore:
         return conversations.ConversationStore(
-            database=str(path), max_turns=3, idle_seconds=60, capacity=2
+            database=str(path), max_turns=3, idle_seconds=60, capacity=4
         )
 
+    def complete(chat):
+        with chat.reserve_generation("one").running() as revision:
+            chat.append_turn(
+                "Example",
+                Turn(
+                    type="answer",
+                    request_id="sample",
+                    client_message_id="one",
+                    question="Example",
+                    text="Result",
+                    sources=[],
+                ),
+                revision=revision,
+            )
+
+    monkeypatch.setattr(conversations.config, "review_mode", "stats")
     with closing(connect()) as store:
         visitor, first = store.create(None)
+        complete(store.resolve(visitor, first))
         _, second = store.create(visitor)
-    with closing(sqlite3.connect(path)) as db:
-        db.executescript("ALTER TABLE chats DROP COLUMN legacy; PRAGMA user_version=1;")
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(backup)) as copy:
+        db.executescript("DROP TABLE shared_questions; DROP TABLE review;")
+        if version == 1:
+            db.execute("ALTER TABLE chats DROP COLUMN legacy")
+        db.execute(f"PRAGMA user_version={version}")
+        db.backup(copy)
+
+    monkeypatch.setattr(conversations.config, "review_mode", mode)
     with closing(connect()) as upgraded:
+        assert upgraded.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        old = upgraded.resolve(visitor, first)
+        assert old.transcript()[0].text == "Result"
+        empty = upgraded.resolve(visitor, second)
+        assert empty.transcript() == []
+        for chat in (old, empty):
+            assert chat.review_status().mode == "stats"
+            with pytest.raises(ValueError):
+                chat.share(True, "one" if mode == "questions" else None)
+        complete(empty)
+        with pytest.raises(ValueError):
+            empty.share(True, "one" if mode == "questions" else None)
         assert upgraded.open(visitor)[1].id == first
         assert upgraded.clear(visitor, current_only=True)
         other, replacement = upgraded.identifiers(visitor)
@@ -164,6 +204,27 @@ def test_v1_upgrade_keeps_legacy_selection_after_clear_and_restart(tmp_path):
     with closing(connect()) as fresh:
         assert fresh.open(visitor)[1].id == replacement
         assert fresh.identifiers(visitor) == [second, replacement]
+        new = fresh.resolve(*fresh.create(visitor))
+        if mode == "full":
+            new.share(True)
+            complete(new)
+            assert new.review_status().full
+        else:
+            complete(new)
+            new.share(True, "one")
+            assert new.review_status().questions == ["one"]
+
+    with closing(sqlite3.connect(backup)) as copy, closing(sqlite3.connect(path)) as db:
+        copy.backup(db)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == version
+        assert db.execute("SELECT id FROM chats ORDER BY rowid").fetchall() == [
+            (first,),
+            (second,),
+        ]
+        assert db.execute("SELECT chat FROM turns").fetchall() == [(first,)]
+        assert not db.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('review', 'shared_questions')"
+        ).fetchall()
 
 
 def test_startup_rejects_newer_schema_without_overwriting(site, monkeypatch):

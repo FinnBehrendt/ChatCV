@@ -17,15 +17,15 @@ def report(*, day: date | None = None, project: str | None = None) -> dict[str, 
     if not config.conversation_db or "chat" not in config.candidate.profile.actions:
         raise ValueError("Review unavailable")
     uri = Path(config.conversation_db).resolve().as_uri() + "?mode=ro"
-    now = time()
     active = {
         digest(code) for code, info in config.invite_codes.items() if info.get("active")
     }
-    with closing(sqlite3.connect(uri)) as db:
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         if db.execute("PRAGMA user_version").fetchone()[0] != 3:
             raise ValueError("Unsupported conversation schema")
+        now = time()
         rows = db.execute(
             """
             SELECT t.chat, t.created, s.invite, c.session,

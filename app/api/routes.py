@@ -23,6 +23,7 @@ from app.modules.conversations import (
     ConversationReset,
     ConversationStore,
     DuplicateMessage,
+    ReviewChanged,
     digest,
     get_conversation_store,
 )
@@ -333,7 +334,8 @@ async def _generate(
     generation = None
     try:
         generation = conversation.reserve_generation(
-            question.client_message_id if question else None
+            question.client_message_id if question else None,
+            expected_full=question.expected_full if question else None,
         )
         if isinstance(question, Summary):
             with generation.running() as revision:
@@ -369,6 +371,12 @@ async def _generate(
             question=question,
             request_id=request_id,
         )
+    except ReviewChanged as error:
+        raise HTTPException(
+            409,
+            "Review settings changed",
+            headers={"X-Conversation-Status": "review_changed"},
+        ) from error
     except DuplicateMessage as error:
         raise HTTPException(
             409,
@@ -634,10 +642,10 @@ def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transc
         with conversations.lock:
             turns = chat.transcript()
             review = chat.review_status()
-    except KeyError as error:
-        raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
+    except (KeyError, ConversationReset) as error:
+        raise HTTPException(404, "Conversation not found") from error
     return Transcript(id=identifier, turns=turns, review=review)
 
 
@@ -654,10 +662,10 @@ def update_review(
         conversations.resolve(visitor, identifier).share(
             sharing.enabled, sharing.client_message_id
         )
-    except KeyError as error:
-        raise HTTPException(404, "Conversation not found") from error
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
+    except (KeyError, ConversationReset) as error:
+        raise HTTPException(404, "Conversation not found") from error
     except ValueError as error:
         raise HTTPException(409, "Sharing unavailable") from error
 

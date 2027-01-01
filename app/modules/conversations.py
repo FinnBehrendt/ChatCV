@@ -27,6 +27,10 @@ class DuplicateMessage(Exception):
     """The conversation already accepted this client message."""
 
 
+class ReviewChanged(Exception):
+    """Full sharing changed since the visitor loaded the chat."""
+
+
 class ConversationBusy(Exception):
     """Another generation is already running for this conversation."""
 
@@ -118,11 +122,18 @@ class Conversation:
             raise ConversationExpired
         return row
 
-    def reserve_generation(self, client_message_id: str | None = None) -> Generation:
+    def reserve_generation(
+        self, client_message_id: str | None = None, *, expected_full: bool | None = None
+    ) -> Generation:
         with self.store.lock:
             if self.id in self.store.busy:
                 raise ConversationBusy
             row = self._state()
+            if (
+                expected_full is not None
+                and self._review_policy().full != expected_full
+            ):
+                raise ReviewChanged
             if self.store.db.execute(
                 "SELECT 1 FROM receipts WHERE chat=? AND client=?",
                 (self.id, digest(client_message_id or "")),
@@ -187,18 +198,21 @@ class Conversation:
             self._state(passive=True)
             return [turn for _, _, _, turn in self._completed()]
 
-    def review_status(self) -> ReviewStatus:
-        with self.store.lock:
-            self._state(passive=True)
-            policy = self.store.db.execute(
-                "SELECT mode,shared FROM review WHERE chat=?", (self.id,)
-            ).fetchone()
-            status = ReviewStatus()
-            if policy is None:
-                return status
+    def _review_policy(self) -> ReviewStatus:
+        policy = self.store.db.execute(
+            "SELECT mode,shared FROM review WHERE chat=?", (self.id,)
+        ).fetchone()
+        status = ReviewStatus()
+        if policy is not None:
             status.full = bool(policy["shared"])
             if policy["mode"] == config.review_mode:
                 status.mode = config.review_mode
+        return status
+
+    def review_status(self) -> ReviewStatus:
+        with self.store.lock:
+            self._state(passive=True)
+            status = self._review_policy()
             status.questions = [
                 row[0]
                 for row in self.store.db.execute(
@@ -214,6 +228,8 @@ class Conversation:
         with self.store.lock, self.store.db as db:
             status = self.review_status()
             if client is not None:
+                if status.mode != "questions" and client not in status.questions:
+                    raise ValueError("Question sharing unavailable")
                 for seq, _, _, turn in self._completed():
                     if (
                         turn.type != "answer"
@@ -230,6 +246,8 @@ class Conversation:
                         )
                         return
                 raise ValueError("Question unavailable")
+            if status.mode != "full" and not status.full:
+                raise ValueError("Full sharing unavailable")
             if not enabled:
                 db.execute("UPDATE review SET shared=0 WHERE chat=?", (self.id,))
                 return

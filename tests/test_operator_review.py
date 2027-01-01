@@ -9,6 +9,7 @@ from app.modules.messages import Turn
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "review_mode", "stats")
     monkeypatch.setattr(config, "conversation_db", str(tmp_path / "chat.db"))
     monkeypatch.setattr(config, "invite_codes", {})
     monkeypatch.setattr(config.candidate.profile, "actions", ["chat"])
@@ -19,7 +20,14 @@ def store(tmp_path, monkeypatch):
     with_store.close()
 
 
-def complete(chat, key="one"):
+def test_default_review_mode(monkeypatch):
+    from app.config import AppConfig
+
+    monkeypatch.delenv("REVIEW_MODE", raising=False)
+    assert AppConfig(_env_file=None).review_mode == "stats"
+
+
+def complete(chat, key="one", project="sky"):
     with chat.reserve_generation(key).running() as revision:
         chat.append_turn(
             "internal context",
@@ -28,7 +36,7 @@ def complete(chat, key="one"):
                 request_id="private",
                 client_message_id=key,
                 question="Synthetic question",
-                project_id="sky",
+                project_id=project,
                 text="Synthetic answer",
                 sources=[],
             ),
@@ -118,14 +126,35 @@ def test_visitor_controls_are_bound_to_the_owned_chat(store, monkeypatch):
     assert not client.get(path).json()["review"]["full"]
 
 
-def test_local_command_filters_by_utc_day(store, capsys):
+def test_local_command_filters_by_utc_day(store, capsys, monkeypatch):
     import json
+    from datetime import UTC, datetime
 
     from app.review import main
 
-    complete(store.resolve(*store.create(None)))
-    main(["--date", "2000-01-01", "--project", "sky"])
-    assert json.loads(capsys.readouterr().out)["turns"] == 0
+    midnight = datetime(2026, 12, 2, tzinfo=UTC).timestamp()
+    now = midnight - 1
+    monkeypatch.setattr("app.modules.conversations.time", lambda: now)
+    monkeypatch.setattr("app.review.time", lambda: now)
+    chat = store.resolve(*store.create(None))
+    complete(chat)
+    now = midnight
+    complete(chat, "two")
+    complete(store.resolve(*store.create(None)), "three", project="sea")
+
+    def count(day, project=None):
+        args = ["--date", day]
+        if project:
+            args.extend(["--project", project])
+        main(args)
+        return json.loads(capsys.readouterr().out)["turns"]
+
+    assert count("2026-12-01", "sky") == 1
+    assert count("2026-12-01", "sea") == 0
+    assert count("2026-12-02") == 2
+    assert count("2026-12-02", "sky") == 1
+    assert count("2026-12-02", "sea") == 1
+    assert count("2026-12-03") == 0
 
 
 def test_restart_in_stats_cancels_grants_even_after_switching_back(store, monkeypatch):

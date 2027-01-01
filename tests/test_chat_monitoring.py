@@ -77,6 +77,7 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     settings = AppConfig(
         _env_file=None,
+        review_mode="stats",
         monitoring_destination="mlflow",
         monitoring_mlflow_tracking_uri="http://synthetic-tracker.invalid",
         LLM_API_KEY="sentinel-model-key",
