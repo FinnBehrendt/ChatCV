@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -830,6 +831,7 @@ def test_v2_expiry_does_not_refresh_on_read_or_discard_other_chats(
     assert client.get(f"{CHATS}/{third}").status_code == 404
 
 
+STREAM = {"Accept": "application/x-ndjson"}
 MESSAGES = "/api/v1/messages"
 
 
@@ -898,18 +900,30 @@ def test_v2_only_completed_submissions_consume_the_client_id(client, pilot):
 @pytest.mark.parametrize(
     "documents", [[], [Document(page_content=" ", metadata={"source": "cv"})]]
 )
-def test_v2_without_evidence_discards_the_claim_before_commit(client, pilot, documents):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_v2_without_evidence_discards_the_claim_before_commit(
+    client, pilot, documents, streaming
+):
     pilot.settings.candidate.profile.actions = ["chat"]
+    if streaming:
+        client.headers.update(STREAM)
     identifier = client.post(CHATS).json()["id"]
     pilot.pipeline.qa_chain = RunnableLambda(
         lambda data: {"answer": "Unsupported claim", "context": documents}
     )
     result = client.post(MESSAGES, json=question(identifier))
+    if streaming:
+        assert "Unsupported claim" not in result.text
+    turn = (
+        result.json()
+        if not streaming
+        else json.loads(result.text.splitlines()[2])["turn"]
+    )
     assert (
-        result.json()["text"]
+        turn["text"]
         == "The retrieved documents do not provide evidence for this question."
     )
-    assert result.json()["sources"] == []
+    assert turn["sources"] == []
     assert "Unsupported" not in client.get("/chat/conversation").text
 
 
@@ -987,8 +1001,11 @@ def test_v2_monitoring_correlates_each_attempt_and_samples_only_standalone_quest
         assert reports[0].content.answer == ANSWER
 
 
-def test_v2_rejected_input_is_reported_as_a_validation_error(client, pilot):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_v2_rejected_input_is_reported_as_a_validation_error(client, pilot, streaming):
     pilot.settings.candidate.profile.actions = ["chat"]
+    if streaming:
+        client.headers.update(STREAM)
     identifier = client.post(CHATS).json()["id"]
 
     def reject(data):
@@ -996,8 +1013,14 @@ def test_v2_rejected_input_is_reported_as_a_validation_error(client, pilot):
 
     pilot.pipeline.qa_chain = RunnableLambda(reject)
     response = client.post(MESSAGES, json=question(identifier))
-    assert response.status_code == 422
-    assert response.json() == {"detail": "Please rephrase your question"}
+    if streaming:
+        frames = [json.loads(line) for line in response.iter_lines()]
+        assert [f["event"] for f in frames] == ["start", "progress", "error"]
+        assert frames[-1]["detail"] == "Please rephrase your question"
+        assert frames[-1]["status"] == 422
+    else:
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Please rephrase your question"}
     (report,) = pilot.receiver.reports
     assert report.outcome == "validation_error" and report.content is None
 
@@ -1023,8 +1046,9 @@ def test_v2_unavailable_pipeline_returns_a_correlated_safe_error(
     assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
 
 
+@pytest.mark.parametrize("streaming", [False, True])
 def test_summary_and_follow_up_are_ineligible_for_live_review(
-    client, pilot, monkeypatch
+    client, pilot, monkeypatch, streaming
 ):
     pilot.settings.candidate.profile.actions = ["chat", "summary"]
     pilot.settings.monitoring_sample_percent = 100
@@ -1040,6 +1064,8 @@ def test_summary_and_follow_up_are_ineligible_for_live_review(
         return {**payload, "answer": ANSWER, "context": DOCUMENTS}
 
     pilot.pipeline.qa_chain = RunnableLambda(answer)
+    if streaming:
+        client.headers.update(STREAM)
     identifier = client.post(CHATS).json()["id"]
     result = client.post(
         MESSAGES,
@@ -1051,7 +1077,11 @@ def test_summary_and_follow_up_are_ineligible_for_live_review(
         },
     )
     assert result.status_code == 200
-    assert client.post(MESSAGES, json=question(identifier)).status_code == 200
+    follow_up = client.post(MESSAGES, json=question(identifier))
+    assert follow_up.status_code == 200
+    if streaming:
+        for response in (result, follow_up):
+            assert json.loads(response.text.splitlines()[-1]) == {"event": "complete"}
     assert history == ["Generate a professional summary", "Transit specialist"]
     assert [(r.outcome, r.selection_reason) for r in pilot.receiver.reports] == [
         ("completed", "summary"),
@@ -1074,3 +1104,121 @@ def test_v2_contract_requires_request_id_and_errors_keep_it_with_monitoring_off(
     assert not pilot.receiver.reports
     schema = client.get("/openapi.json").json()["components"]["schemas"]["Turn"]
     assert "request_id" in schema["required"]
+
+
+def test_stream_matches_json_and_reports_once(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    expected = client.post(
+        MESSAGES, json=question(client.post(CHATS).json()["id"])
+    ).json()
+    identifier = client.post(CHATS).json()["id"]
+    response = client.post(MESSAGES, json=question(identifier), headers=STREAM)
+    assert response.headers["content-type"] == "application/x-ndjson"
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert [event["event"] for event in events] == [
+        "start",
+        "progress",
+        "content",
+        "complete",
+    ]
+    expected["request_id"] = response.headers["x-request-id"]
+    assert events[2]["turn"] == expected
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == [expected]
+    assert len(pilot.receiver.reports) == 2
+    assert pilot.receiver.reports[-1].selected
+
+
+async def stream_asgi(request, disconnected, send):
+    body = request.content
+
+    async def receive():
+        nonlocal body
+        if body:
+            data, body = body, b""
+            return {"type": "http.request", "body": data}
+        await disconnected()
+        return {"type": "http.disconnect"}
+
+    await main.app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "method": "POST",
+            "scheme": "http",
+            "path": MESSAGES,
+            "query_string": b"",
+            "headers": [(k.lower(), v) for k, v in request.headers.raw],
+            "state": {},
+        },
+        receive,
+        send,
+    )
+
+
+def test_stream_disconnect_revokes_commit_and_allows_immediate_retry(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    payload = question(identifier)
+    started, release, returned = Event(), Event(), Event()
+
+    def delayed(data):
+        started.set()
+        assert release.wait(timeout=5)
+        returned.set()
+        return {"answer": "Discard me", "context": DOCUMENTS}
+
+    pilot.pipeline.qa_chain = RunnableLambda(delayed)
+    request = client.build_request("POST", MESSAGES, headers=STREAM, json=payload)
+    frames = []
+
+    async def disconnected():
+        assert await asyncio.to_thread(started.wait, 3)
+
+    async def send(message):
+        if message.get("body"):
+            frames.append(json.loads(message["body"]))
+
+    try:
+        asyncio.run(asyncio.wait_for(stream_asgi(request, disconnected, send), 4))
+        assert [f.get("event") for f in frames] == ["start", "progress"], frames
+        (report,) = pilot.receiver.reports
+        assert report.outcome == "aborted" and report.content is None
+        assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
+        pilot.pipeline.qa_chain = RunnableLambda(
+            lambda data: {"answer": ANSWER, "context": DOCUMENTS}
+        )
+        assert client.post(MESSAGES, json=payload).status_code == 200
+        assert pilot.receiver.reports[-1].selected
+    finally:
+        release.set()
+    assert returned.wait(timeout=3)
+    assert "Discard me" not in client.get(f"{CHATS}/{identifier}").text
+
+
+def test_slow_stream_consumer_does_not_hold_admission(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    request = client.build_request(
+        "POST", MESSAGES, headers=STREAM, json=question(identifier)
+    )
+    frames = []
+
+    async def slow_send(message):
+        if not message.get("body"):
+            return
+        frame = json.loads(message["body"])
+        frames.append(frame["event"])
+        if frame["event"] == "content":
+            transcript = await asyncio.to_thread(client.get, f"{CHATS}/{identifier}")
+            assert transcript.json()["turns"] == [frame["turn"]]
+            follow_up = await asyncio.to_thread(
+                client.post, MESSAGES, json=question(identifier, "next")
+            )
+            assert follow_up.status_code == 200
+
+    asyncio.run(
+        asyncio.wait_for(stream_asgi(request, asyncio.Event().wait, slow_send), 5)
+    )
+    assert frames == ["start", "progress", "content", "complete"]
+    assert len(pilot.receiver.reports) == 2
+    assert sum(report.selected for report in pilot.receiver.reports) == 1

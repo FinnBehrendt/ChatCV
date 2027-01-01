@@ -195,7 +195,7 @@ def _sample(percent: int) -> bool:
     return percent == 100 or (percent > 0 and secrets.randbelow(100) < percent)
 
 
-def _http_outcome(status: int, conversation_status: bytes | None) -> Outcome:
+def http_outcome(status: int, conversation_status: bytes | None) -> Outcome:
     if conversation_status == b"expired":
         return "expired"
     if conversation_status == b"busy":
@@ -312,7 +312,7 @@ class ChatMonitoringMiddleware:
             ):
                 outcome = observation.outcome
             else:
-                outcome = _http_outcome(status, conversation_status)
+                outcome = http_outcome(status, conversation_status)
             try:
                 receiver.receive(observation.report(outcome, settings))
             except Exception:  # noqa: BLE001

@@ -193,6 +193,7 @@ class ChatRAGPipeline:
         *,
         conversation: Conversation | None = None,
         expected_revision: int | None = None,
+        reservation: Generation | None = None,
         question: Question | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
@@ -254,7 +255,10 @@ class ChatRAGPipeline:
                     text=result["answer"],
                     sources=sources,
                 )
-                conversation.append_turn(query, turn, revision=revision)
+                if reservation is None:
+                    conversation.append_turn(query, turn, revision=revision)
+                else:
+                    reservation.commit(conversation, query, turn)
 
             rag_logger.info("Chat completion processed successfully")
             return {
@@ -314,6 +318,7 @@ def get_chat_completion(
             user_metadata,
             conversation=conversation,
             expected_revision=revision,
+            reservation=reservation,
             question=question,
             request_id=request_id,
         )
