@@ -3,6 +3,7 @@ import type { components } from "./api";
 
 type Access = "loading" | "guest" | "member" | "locked";
 type Schema = components["schemas"];
+const privateReview: Schema["ReviewStatus"] = { mode: "stats", questions: [], full: false };
 const chats = "/api/v1/conversations";
 const reviewNotice = (reason: "expired" | "reset") =>
   `Conversation ${reason}. Review your question and send it again.`;
@@ -254,7 +255,7 @@ export function useChat(enabled: boolean) {
         () => createChat(version));
       if (!created || version !== revision.current) return;
       select(created.id, empty());
-      setChat({ id: created.id, turns: [] });
+      setChat({ id: created.id, turns: [], review: privateReview });
       channel.current?.postMessage("turn");
       await restore(created.id);
     } catch (error) {
@@ -307,7 +308,7 @@ export function useChat(enabled: boolean) {
           ? { ...list, chats: [{ id, title: "Empty chat" }, ...list.chats] }
           : list);
       }
-      setChat((previous) => previous ?? { id, turns: [] });
+      setChat((previous) => previous ?? { id, turns: [], review: privateReview });
       const ids = { client_message_id: crypto.randomUUID(), conversation_id: id };
       const question: Schema["Question"] | Schema["Summary"] =
         action === "summary"
@@ -382,6 +383,24 @@ export function useChat(enabled: boolean) {
     }
   }
 
+  const [sharing, setSharing] = useState(false);
+
+  async function share(enabled: boolean, client_message_id?: string) {
+    if (!chat || sharing) return;
+    const target = live.current;
+    setSharing(true);
+    update(target, { notice: "" });
+    try {
+      await request(chats + "/" + chat.id + "/review", "PUT", { enabled, client_message_id });
+      channel.current?.postMessage("turn");
+      await restore();
+    } catch {
+      update(target, { notice: "Could not confirm sharing. Reload to check and try again." });
+    } finally {
+      setSharing(false);
+    }
+  }
+
   async function clear(id: string) {
     const version = revision.current;
     try {
@@ -418,6 +437,7 @@ export function useChat(enabled: boolean) {
     draft,
     history,
     start,
+    share, sharing,
     switchChat: restore,
     setDraft: (draft: string) => update(live.current, { draft }),
     project,

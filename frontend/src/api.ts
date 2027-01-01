@@ -364,6 +364,8 @@ export interface components {
         };
         /** History */
         History: {
+            /** Review Mode */
+            review_mode: string;
             /** Chats */
             chats: components["schemas"]["Preview"][];
             /** Persistent */

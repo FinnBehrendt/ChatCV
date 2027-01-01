@@ -2964,3 +2964,31 @@ def test_history_session_boundary(browser_page, action):
             held[0].fulfill(response=response)
         page.get_by_role("button", name="Chat history").click(timeout=2000)
         expect(page.get_by_role("dialog")).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("mode", ["questions", "full"])
+def test_operator_sharing_in_v2(browser_page, monkeypatch, mode):
+    monkeypatch.setattr(main.config, "review_mode", mode)
+    page = browser_page
+    page.goto(page.url + "v2")
+    if mode == "full":
+        page.get_by_role("button", name="New chat").click()
+        page.get_by_role("button", name="Share this chat").click(timeout=4000)
+        expect(page.get_by_role("button", name="Withdraw chat")).to_be_visible()
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    if mode == "questions":
+        page.get_by_role("button", name="Share question").click(timeout=4000)
+    page.get_by_role(
+        "button", name="Withdraw question" if mode == "questions" else "Withdraw chat"
+    ).click()
+    page.reload()
+    if mode == "questions":
+        expect(page.get_by_role("button", name="Share question")).to_be_visible()
+    else:
+        expect(page.get_by_role("button", name="Share this chat")).to_have_count(0)
+        expect(page.get_by_role("button", name="Withdraw chat")).to_have_count(0)

@@ -591,6 +591,7 @@ class Preview(ConversationInfo):
 
 
 class History(BaseModel):
+    review_mode: str
     chats: list[Preview]
     persistent: bool
     session_hours: int | None
@@ -606,6 +607,7 @@ def history(conversations: Store, visitor: Visitor) -> History:
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
     return History(
+        review_mode=config.review_mode,
         chats=[Preview(id=i, title=title) for i, title in previews],
         persistent=conversations.persistent,
         session_hours=(
