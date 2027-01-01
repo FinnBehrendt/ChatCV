@@ -1,3 +1,4 @@
+import { consumeTurn, RequestError } from "./stream";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "./api";
 
@@ -8,25 +9,18 @@ const chats = "/api/v1/conversations";
 const reviewNotice = (reason: "expired" | "reset") =>
   `Conversation ${reason}. Review your question and send it again.`;
 
-class RequestError extends Error {
-  constructor(
-    code: string,
-    readonly detail?: string,
-  ) {
-    super(code);
-  }
-}
-
 async function request<T>(
   path: string,
   method = "GET",
   body?: unknown,
+  stream?: { signal: AbortSignal; progress: (id: string) => void },
 ): Promise<T> {
   const response = await fetch(path, {
     method,
     cache: "no-store",
+    signal: stream?.signal,
     ...(body !== undefined && {
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(stream && { Accept: "application/x-ndjson" }) },
       body: JSON.stringify(body),
     }),
   });
@@ -42,6 +36,10 @@ async function request<T>(
       typeof detail === "string" ? detail : undefined,
     );
   }
+  if (stream && response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+    await consumeTurn(response, stream.progress);
+    return undefined as T;
+  }
   if (response.status !== 204) return response.json();
   return undefined as T;
 }
@@ -52,6 +50,8 @@ type Work = {
   draft: string;
   project?: string;
   sending: boolean;
+  controller?: AbortController;
+  streamId?: string;
   sharing?: "pending" | "checking";
   notice: string;
   // Never send an orphaned draft into the oldest surviving conversation.
@@ -277,6 +277,19 @@ export function useChat(enabled: boolean) {
     }
   }
 
+  async function stop() {
+    const target = live.current;
+    const { controller, streamId, attempt } = target;
+    if (!controller || !streamId || !attempt) return;
+    try {
+      await request(chats + "/" + attempt.conversation_id + "/streams/" + streamId, "DELETE");
+    } catch {
+      update(target, { notice: "Could not confirm cancellation. Check chat history." });
+    } finally {
+      controller.abort();
+    }
+  }
+
   async function send(action: "question" | "summary" = "question") {
     if (
       blocked ||
@@ -293,7 +306,8 @@ export function useChat(enabled: boolean) {
     }
     const version = revision.current;
     const target = live.current;
-    update(target, { sending: true });
+    const controller = new AbortController();
+    update(target, { sending: true, controller });
     setNotice("");
     try {
       const id =
@@ -306,7 +320,7 @@ export function useChat(enabled: boolean) {
           }
           return (await createChat(version))?.id;
         }));
-      if (!id || version !== revision.current || target !== live.current) return;
+      if (controller.signal.aborted || !id || version !== revision.current || target !== live.current) return;
       if (!active.current) select(id, target);
       reads.current++;
       if (!chat) {
@@ -337,7 +351,10 @@ export function useChat(enabled: boolean) {
       }
       target.attempt = question;
       try {
-        await request<Schema["Turn"]>("/api/v1/messages", "POST", question);
+        await request<void>("/api/v1/messages", "POST", question, {
+          signal: controller.signal,
+          progress: (streamId) => update(target, { streamId }),
+        });
       } catch (error) {
         // The server may have committed the previous attempt before the connection failed.
         if (!(error instanceof Error && error.message === "duplicate"))
@@ -349,7 +366,7 @@ export function useChat(enabled: boolean) {
       channel.current?.postMessage("turn");
       await restore();
     } catch (error) {
-      if (version !== revision.current) return;
+      if (version !== revision.current || controller.signal.aborted) return;
       if (error instanceof Error && error.message === "review_changed") {
         update(target, {
           sharing: "checking",
@@ -398,7 +415,7 @@ export function useChat(enabled: boolean) {
               "Could not answer. Review your question and try again."),
       );
     } finally {
-      if (version === revision.current) update(target, { sending: false });
+      if (version === revision.current) update(target, { sending: false, streamId: undefined, controller: undefined });
     }
   }
 
@@ -464,6 +481,8 @@ export function useChat(enabled: boolean) {
     setProject: (project?: string) => update(live.current, { project }),
     send,
     sending,
+    generating: Boolean(work.streamId),
+    stop,
     clear,
     notice,
   };

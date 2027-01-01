@@ -235,6 +235,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{identifier}/streams/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop Stream */
+        delete: operations["stop_stream_api_v1_conversations__identifier__streams__request_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/messages": {
         parameters: {
             query?: never;
@@ -941,6 +958,36 @@ export interface operations {
             };
         };
     };
+    stop_stream_api_v1_conversations__identifier__streams__request_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     post_message_api_v1_messages_post: {
         parameters: {
             query?: never;
@@ -961,6 +1008,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Turn"];
+                    "application/x-ndjson": string;
                 };
             };
             /** @description Validation Error */
