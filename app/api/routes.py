@@ -23,6 +23,7 @@ from app.modules.conversations import (
     ConversationReset,
     ConversationStore,
     DuplicateMessage,
+    ReviewChanged,
     digest,
     get_conversation_store,
 )
@@ -31,7 +32,7 @@ from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
 )
-from app.modules.messages import Question, Summary, Turn
+from app.modules.messages import Question, ReviewStatus, Summary, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation
@@ -333,7 +334,8 @@ async def _generate(
     generation = None
     try:
         generation = conversation.reserve_generation(
-            question.client_message_id if question else None
+            question.client_message_id if question else None,
+            expected_full=question.expected_full if question else None,
         )
         if isinstance(question, Summary):
             with generation.running() as revision:
@@ -369,6 +371,12 @@ async def _generate(
             question=question,
             request_id=request_id,
         )
+    except ReviewChanged as error:
+        raise HTTPException(
+            409,
+            "Review settings changed",
+            headers={"X-Conversation-Status": "review_changed"},
+        ) from error
     except DuplicateMessage as error:
         raise HTTPException(
             409,
@@ -553,6 +561,7 @@ class ConversationInfo(BaseModel):
 
 
 class Transcript(ConversationInfo):
+    review: ReviewStatus
     turns: list[Turn]
 
 
@@ -590,6 +599,7 @@ class Preview(ConversationInfo):
 
 
 class History(BaseModel):
+    review_mode: str
     chats: list[Preview]
     persistent: bool
     session_hours: int | None
@@ -605,6 +615,7 @@ def history(conversations: Store, visitor: Visitor) -> History:
     except ConversationExpired as error:
         raise _expired_conversation_error(forget_visitor=True) from error
     return History(
+        review_mode=config.review_mode,
         chats=[Preview(id=i, title=title) for i, title in previews],
         persistent=conversations.persistent,
         session_hours=(
@@ -627,12 +638,36 @@ def list_chats(conversations: Store, visitor: Visitor) -> list[ConversationInfo]
 @router.get("/api/v1/conversations/{identifier}")
 def read_chat(identifier: str, conversations: Store, visitor: Visitor) -> Transcript:
     try:
-        turns = conversations.resolve(visitor, identifier).transcript()
-    except KeyError as error:
-        raise HTTPException(404, "Conversation not found") from error
+        chat = conversations.resolve(visitor, identifier)
+        with conversations.lock:
+            turns = chat.transcript()
+            review = chat.review_status()
     except ConversationExpired as error:
         raise _expired_conversation_error() from error
-    return Transcript(id=identifier, turns=turns)
+    except (KeyError, ConversationReset) as error:
+        raise HTTPException(404, "Conversation not found") from error
+    return Transcript(id=identifier, turns=turns, review=review)
+
+
+class Sharing(BaseModel, extra="forbid"):
+    enabled: bool
+    client_message_id: str | None = None
+
+
+@router.put("/api/v1/conversations/{identifier}/review", status_code=204)
+def update_review(
+    identifier: str, sharing: Sharing, conversations: Store, visitor: Visitor
+) -> None:
+    try:
+        conversations.resolve(visitor, identifier).share(
+            sharing.enabled, sharing.client_message_id
+        )
+    except ConversationExpired as error:
+        raise _expired_conversation_error() from error
+    except (KeyError, ConversationReset) as error:
+        raise HTTPException(404, "Conversation not found") from error
+    except ValueError as error:
+        raise HTTPException(409, "Sharing unavailable") from error
 
 
 @router.delete("/api/v1/conversations/{identifier}", status_code=204)

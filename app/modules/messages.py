@@ -12,6 +12,7 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["question"]
     project_id: ProjectId | None = None
+    expected_full: bool = False
     conversation_id: Text
     client_message_id: Text = Field(max_length=128)
     text: Text = Field(min_length=3)
@@ -21,6 +22,7 @@ class Summary(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["summary"]
     style: Literal["bullet"]
+    expected_full: bool = False
     conversation_id: Text
     client_message_id: Text = Field(max_length=128)
 
@@ -45,6 +47,12 @@ def public_sources(documents: list[Document]) -> list[Source]:
         if source not in result:
             result.append(source)
     return result
+
+
+class ReviewStatus(BaseModel):
+    mode: Literal["stats", "questions", "full"] = "stats"
+    questions: list[str] = []
+    full: bool = False
 
 
 class Turn(BaseModel):

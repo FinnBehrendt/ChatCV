@@ -58,7 +58,7 @@ export function Profile({ profile }: { profile: Data }) {
     setProject,
     sending,
     send,
-    history, start, switchChat, clear,
+    share, sharing, history, start, switchChat, clear,
     notice,
   } = useChat(enabled);
   const canSummarize = enabled && profile.actions.includes("summary") &&
@@ -105,6 +105,23 @@ export function Profile({ profile }: { profile: Data }) {
           <History history={history} active={chat?.id} blocked={blocked}
             start={start} switchChat={switchChat} remove={clear} />
         )}
+        {history?.review_mode === "full" && (
+          <aside className="review">
+            {chat?.review.full ? (
+              <>
+                Sharing is on. The operator can read saved questions, answers and summaries, including future messages in this chat.
+                <button disabled={sharing} onClick={() => share(false)}>Withdraw chat</button>
+              </>
+            ) : chat?.review.mode === "full" && !chat.turns.length ? (
+              <>
+                Optional: let the operator read all saved questions, answers and summaries in this chat, including future messages. You can withdraw access here.
+                <button disabled={sharing || sending || blocked} onClick={() => share(true)}>Share this chat</button>
+              </>
+            ) : (
+              <>To share questions and answers with the operator, choose New chat and opt in before sending. You can continue without sharing.</>
+            )}
+          </aside>
+        )}
         {chat?.turns.length || sending ? (
           <>
             <div className="mini flex items-center gap-3">
@@ -113,7 +130,8 @@ export function Profile({ profile }: { profile: Data }) {
               </span>
               <h1>{profile.name}</h1>
             </div>
-            <Transcript turns={chat?.turns ?? []} projects={profile.project_options} />
+            <Transcript turns={chat?.turns ?? []} projects={profile.project_options}
+              review={chat?.review} share={share} sharing={sharing || blocked} />
           </>
         ) : (
           <>
@@ -196,7 +214,7 @@ export function Profile({ profile }: { profile: Data }) {
                     className="send"
                     aria-label="Send"
                     disabled={
-                      blocked ||
+                      blocked || sharing ||
                       access === "loading" ||
                       sending ||
                       !draft.trim()
@@ -243,7 +261,7 @@ export function Profile({ profile }: { profile: Data }) {
           {detail === "summary" && canSummarize && (
             <>
               <p>Generate a professional summary of the full profile from the candidate’s documents?</p>
-              <button disabled={blocked || sending} onClick={() => {
+              <button disabled={blocked || sharing || sending} onClick={() => {
                 setDetail(null);
                 void send("summary");
               }}>Generate summary</button>

@@ -2964,3 +2964,135 @@ def test_history_session_boundary(browser_page, action):
             held[0].fulfill(response=response)
         page.get_by_role("button", name="Chat history").click(timeout=2000)
         expect(page.get_by_role("dialog")).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("mode", ["questions", "full"])
+def test_operator_sharing_in_v2(browser_page, monkeypatch, mode):
+    monkeypatch.setattr(main.config, "review_mode", mode)
+    page = browser_page
+    page.goto(page.url + "v2")
+    if mode == "full":
+        page.get_by_role("button", name="New chat").click()
+        page.get_by_role("button", name="Share this chat").click(timeout=4000)
+        expect(page.get_by_role("button", name="Withdraw chat")).to_be_visible()
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    if mode == "questions":
+        page.get_by_role("button", name="Share question").click(timeout=4000)
+    with page.expect_response("**/api/v1/conversations/*/review") as withdrawal:
+        page.get_by_role(
+            "button",
+            name="Withdraw question" if mode == "questions" else "Withdraw chat",
+        ).click()
+    assert withdrawal.value.status == 204
+    with page.expect_response("**/api/v1/conversations/*") as restored:
+        page.reload()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    review = restored.value.json()["review"]
+    assert not review["full"]
+    assert review["questions"] == []
+    if mode == "questions":
+        expect(page.get_by_role("button", name="Share question")).to_be_visible()
+    else:
+        expect(page.get_by_role("button", name="Share this chat")).to_have_count(0)
+        expect(page.get_by_role("button", name="Withdraw chat")).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("action", ["question", "summary"])
+def test_v2_bootstrap_requires_visible_sharing_status(
+    browser_page, monkeypatch, model_server, action
+):
+    monkeypatch.setattr(main.config, "review_mode", "full")
+    first = browser_page
+    first.goto(first.url + "v2")
+    second = first.context.new_page()
+    second.goto(first.url)
+    field = second.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    send = second.get_by_role("button", name="Send")
+    expect(send).to_be_enabled()
+    # Delay both broadcast refreshes until after the explicit reconciliation.
+    second.evaluate("""() => {
+            const original = window.fetch;
+            const paused = new Promise(resolve => window.resumeHistory = resolve);
+            window.historyReads = 0;
+            window.fetch = async (...args) => {
+                const response = await original(...args);
+                if (args[0] === "/api/v1/history" && ++window.historyReads <= 2) {
+                    await paused;
+                }
+                return response;
+            };
+        }""")
+    first.get_by_role("button", name="New chat").click()
+    second.wait_for_function("window.historyReads === 1")
+    first.get_by_role("button", name="Share this chat").click()
+    second.wait_for_function("window.historyReads === 2")
+    expect(first.get_by_role("button", name="Withdraw chat")).to_be_visible()
+    expect(second.get_by_text("Sharing is on.", exact=False)).to_have_count(0)
+    with second.expect_response("**/api/v1/messages") as rejected:
+        if action == "question":
+            field.press("Enter")
+        else:
+            second.get_by_role("button", name="Summary", exact=True).click()
+            second.get_by_role("button", name="Generate summary").click()
+    assert rejected.value.status == 409
+    assert rejected.value.headers["x-conversation-status"] == "review_changed"
+    assert rejected.value.request.post_data_json["expected_full"] is False
+    expect(second.get_by_role("alert")).to_contain_text("Sharing changed")
+    expect(second.get_by_role("button", name="Withdraw chat")).to_be_enabled()
+    second.evaluate("window.resumeHistory()")
+    expect(field).to_have_value("Discuss ALPHA")
+    assert model_server.answer_requests == 0
+    assert not model_server.summary_inputs
+    with second.expect_request("**/api/v1/messages") as confirmed:
+        send.click()
+    assert confirmed.value.post_data_json["expected_full"] is True
+    expect(second.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_lost_sharing_response_blocks_generation_until_reconciled(
+    browser_page, monkeypatch, model_server
+):
+    monkeypatch.setattr(main.config, "review_mode", "full")
+    page = browser_page
+    page.goto(page.url + "v2")
+    page.get_by_role("button", name="New chat").click()
+    share = page.get_by_role("button", name="Share this chat")
+    expect(share).to_be_enabled()
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    page.get_by_role("button", name="Summary", exact=True).click()
+    send = page.get_by_role("button", name="Send")
+    summary = page.get_by_role("button", name="Generate summary")
+    held = []
+    page.route("**/api/v1/conversations/*/review", lambda route: held.append(route))
+    with page.expect_request("**/api/v1/conversations/*/review"):
+        share.click()
+    assert held[0].fetch().status == 204
+    expect(send).to_be_disabled()
+    expect(summary).to_be_disabled()
+    page.route("**/api/v1/conversations/*", lambda route: route.abort(), times=1)
+    held[0].abort()
+    retry = page.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible()
+    expect(send).to_be_disabled()
+    expect(summary).to_be_disabled()
+    field.press("Enter")
+    retry.click()
+    expect(page.get_by_role("button", name="Withdraw chat")).to_be_enabled()
+    expect(field).to_have_value("Discuss ALPHA")
+    expect(summary).to_be_enabled()
+    assert model_server.answer_requests == 0
+    with page.expect_request("**/api/v1/messages") as confirmed:
+        send.click()
+    assert confirmed.value.post_data_json["expected_full"] is True
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()

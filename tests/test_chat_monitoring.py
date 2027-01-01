@@ -77,6 +77,7 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     settings = AppConfig(
         _env_file=None,
+        review_mode="stats",
         monitoring_destination="mlflow",
         monitoring_mlflow_tracking_uri="http://synthetic-tracker.invalid",
         LLM_API_KEY="sentinel-model-key",
@@ -541,6 +542,13 @@ def _acknowledge_export() -> httpx.Response:
 def test_tracker_startup_outage_and_recovery_preserve_conversation(
     versioned, pilot: Pilot, monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
+    from app import review
+
+    pilot.settings.conversation_db = str(
+        Path(pilot.settings.data.analytics_log_path).with_suffix(".db")
+    )
+    pilot.settings.review_mode = "questions"
+    monkeypatch.setattr(review, "config", pilot.settings)
     _use_live_receiver(pilot, monkeypatch)
     failed = Event()
     recovered = Event()
@@ -579,6 +587,18 @@ def test_tracker_startup_outage_and_recovery_preserve_conversation(
             first.json()["text"] if versioned else first.json()["answer"]["answer"]
         ) == ANSWER
         assert failed.wait(3)
+        if versioned:
+            assert (
+                client.put(
+                    f"{CHATS}/{identifier}/review",
+                    json={
+                        "enabled": True,
+                        "client_message_id": first.json()["client_message_id"],
+                    },
+                ).status_code
+                == 204
+            )
+            assert review.report()["items"] == [{"question": QUESTION}]
         assert client.get("/chat/conversation").json()["messages"] == [
             {"role": "user", "content": QUESTION},
             {"role": "assistant", "content": ANSWER},
@@ -717,7 +737,11 @@ def test_v2_conversations_belong_to_one_visitor(client, pilot):
     assert second["id"] != identifier
     assert client.get(CHATS).json() == [{"id": identifier}, {"id": second["id"]}]
     path = f"{CHATS}/{identifier}"
-    assert client.get(path).json() == {"id": identifier, "turns": []}
+    assert client.get(path).json() == {
+        "id": identifier,
+        "turns": [],
+        "review": {"mode": "stats", "questions": [], "full": False},
+    }
     other = TestClient(main.app, base_url="http://localhost")
     other.post(CHATS)
     assert other.get(path).status_code == other.delete(path).status_code == 404

@@ -123,7 +123,9 @@ Open [the preview](http://127.0.0.1:8000/v2). No model, documents or
 credentials are needed to explore the profile. Stop the server and run
 `ENVIRONMENT=studio pixi run start` to try the second synthetic profile.
 Restart without the override to return to the default. Docker builds the
-preview in a separate stage. Existing installations need no database migration.
+preview in a separate stage. If you persist conversations, stop the old
+process and back up the database before startup automatically upgrades
+schema versions 1 and 2 to version 3. See the [storage guide](docs/conversations.md).
 
 Edit `candidate` in your deployment's YAML file under `config/`. Environment
 files override `base.yml` recursively, so review inherited values and replace
@@ -161,8 +163,9 @@ the chat requires an invite.
 Run `pixi run web-types` after API changes and commit `frontend/src/api.ts`.
 `pixi run web-check` verifies generated types, lint, components, TypeScript
 and the build. Follow with `pixi run browser-install` and `pixi run check-full`.
-To roll back the preview, redeploy the previous version and restore your
-previous YAML configuration.
+To roll back the preview, stop the app and restore the previous version,
+its YAML configuration and its matching pre-upgrade conversation backup
+if storage was enabled. Changes since that backup will be lost.
 
 For frontend development, run `pixi run dev` and, in a second terminal,
 `pixi run npm --prefix frontend run dev`. Open the Vite URL at `/v2/`.
@@ -183,6 +186,7 @@ the owning login session. A conversation ID or a shared invite alone never grant
 | `GET /api/v1/history` | List owned chats newest first, with short question previews, storage mode and configured retention limits. |
 | `GET /api/v1/conversations` | List this visitor's active IDs in creation order. |
 | `GET /api/v1/conversations/{id}` | Read the bounded list of completed turns, including public sources. |
+| `PUT /api/v1/conversations/{id}/review` | Update sharing for one question or the chat (204). An unavailable scope returns 409. |
 | `DELETE /api/v1/conversations/{id}` | Delete that chat and invalidate pending answers (204). |
 | `POST /api/v1/messages` | Submit a question or confirmed summary and receive a completed turn. |
 
@@ -249,7 +253,10 @@ such as the length limit, the 422 `detail` is a sentence to show the visitor.
 Malformed requests return a list of field errors instead. A 409 can indicate
 a busy, expired or reset chat, or a duplicate submission. Check
 `X-Conversation-Status` and reload the conversation after an acknowledged
-duplicate. A 502 indicates an unsuccessful generation or a rejected answer
+duplicate. For V2 questions and summaries, send the displayed full-chat
+sharing state as `expected_full` (defaults to `false`). On 409 with
+`X-Conversation-Status: review_changed`, reload and let the visitor review
+the new sharing state before resubmitting. A 502 indicates an unsuccessful generation or a rejected answer
 and 503 indicates capacity pressure.
 Retry manually after reviewing the draft. Only completed turns consume a
 client message ID.

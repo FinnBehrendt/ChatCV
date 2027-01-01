@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.config import config
-from app.modules.messages import Turn
+from app.modules.messages import ReviewStatus, Turn
 
 
 class ConversationReset(Exception):
@@ -25,6 +25,10 @@ class ConversationReset(Exception):
 
 class DuplicateMessage(Exception):
     """The conversation already accepted this client message."""
+
+
+class ReviewChanged(Exception):
+    """Full sharing changed since the visitor loaded the chat."""
 
 
 class ConversationBusy(Exception):
@@ -118,11 +122,18 @@ class Conversation:
             raise ConversationExpired
         return row
 
-    def reserve_generation(self, client_message_id: str | None = None) -> Generation:
+    def reserve_generation(
+        self, client_message_id: str | None = None, *, expected_full: bool | None = None
+    ) -> Generation:
         with self.store.lock:
             if self.id in self.store.busy:
                 raise ConversationBusy
             row = self._state()
+            if (
+                expected_full is not None
+                and self._review_policy().full != expected_full
+            ):
+                raise ReviewChanged
             if self.store.db.execute(
                 "SELECT 1 FROM receipts WHERE chat=? AND client=?",
                 (self.id, digest(client_message_id or "")),
@@ -187,6 +198,69 @@ class Conversation:
             self._state(passive=True)
             return [turn for _, _, _, turn in self._completed()]
 
+    def _review_policy(self) -> ReviewStatus:
+        policy = self.store.db.execute(
+            "SELECT mode,shared FROM review WHERE chat=?", (self.id,)
+        ).fetchone()
+        status = ReviewStatus()
+        if policy is not None:
+            status.full = bool(policy["shared"])
+            if policy["mode"] == config.review_mode:
+                status.mode = config.review_mode
+        return status
+
+    def review_status(self) -> ReviewStatus:
+        with self.store.lock:
+            self._state(passive=True)
+            status = self._review_policy()
+            status.questions = [
+                row[0]
+                for row in self.store.db.execute(
+                    """SELECT json_extract(payload,'$.client_message_id')
+                       FROM turns JOIN shared_questions USING(seq)
+                       WHERE chat=? ORDER BY seq""",
+                    (self.id,),
+                )
+            ]
+            return status
+
+    def share(self, enabled: bool, client: str | None = None) -> None:
+        with self.store.lock, self.store.db as db:
+            status = self.review_status()
+            if client is not None:
+                if status.mode != "questions" and client not in status.questions:
+                    raise ValueError("Question sharing unavailable")
+                for seq, _, _, turn in self._completed():
+                    if (
+                        turn.type != "answer"
+                        or not client
+                        or turn.client_message_id != client
+                    ):
+                        continue
+                    if not enabled:
+                        db.execute("DELETE FROM shared_questions WHERE seq=?", (seq,))
+                        return
+                    if status.mode == "questions":
+                        db.execute(
+                            "INSERT OR IGNORE INTO shared_questions VALUES(?)", (seq,)
+                        )
+                        return
+                raise ValueError("Question unavailable")
+            if status.mode != "full" and not status.full:
+                raise ValueError("Full sharing unavailable")
+            if not enabled:
+                db.execute("UPDATE review SET shared=0 WHERE chat=?", (self.id,))
+                return
+            if (
+                status.mode == "full"
+                and client is None
+                and self.id not in self.store.busy
+                and not self.transcript()
+            ):
+                db.execute("UPDATE review SET shared=1 WHERE chat=?", (self.id,))
+                return
+            raise ValueError("Sharing unavailable")
+
     def read(self) -> list[BaseMessage]:
         with self.store.lock:
             self._state(passive=True)
@@ -198,6 +272,11 @@ class Conversation:
                 raise ConversationReset
             now = self.store.now()
             with self.store.db as db:
+                if not turn.client_message_id:
+                    # Legacy submissions never carry the V2 sharing notice.
+                    db.execute(
+                        "DELETE FROM review WHERE chat=? AND mode='full'", (self.id,)
+                    )
                 if turn.client_message_id:
                     db.execute(
                         "INSERT INTO receipts VALUES(?,?)",
@@ -310,8 +389,28 @@ class ConversationStore:
                 PRAGMA user_version=2;
                 COMMIT;
             """)
-        elif version != 2:
+        elif version not in (2, 3):
             raise ValueError("Unsupported conversation schema")
+
+        if version in (0, 1, 2):
+            self.db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS review(
+                    chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                    mode TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS shared_questions(
+                    seq INTEGER PRIMARY KEY REFERENCES turns(seq) ON DELETE CASCADE
+                );
+                PRAGMA user_version=3;
+                COMMIT;
+            """)
+
+        # Restarting under another policy retires both eligibility and grants.
+        with self.db:
+            if config.review_mode != "questions":
+                self.db.execute("DELETE FROM shared_questions")
+            self.db.execute("DELETE FROM review WHERE mode<>?", (config.review_mode,))
 
     def _owned(self, visitor_id: str | None) -> list[str]:
         if visitor_id is None:
@@ -406,6 +505,11 @@ class ConversationStore:
                 identifier = self._insert(
                     digest(owner), digest(session) if session else None
                 )
+                if not legacy and config.review_mode != "stats":
+                    self.db.execute(
+                        "INSERT INTO review(chat,mode) VALUES(?,?)",
+                        (identifier, config.review_mode),
+                    )
                 if legacy:
                     self._select_legacy_chat(digest(owner), identifier)
             return owner, identifier
