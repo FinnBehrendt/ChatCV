@@ -26,31 +26,16 @@ load_dotenv()
 class JobMatchingAnalyzer:
     """Performs job matching analysis using RAG pipeline"""
 
-    _instance = None
-    _lock = threading.Lock()
-
-    def __new__(cls):
-        """Thread-safe singleton implementation"""
-        if cls._instance is None:
-            with cls._lock:
-                if cls._instance is None:
-                    cls._instance = super().__new__(cls)
-                    cls._instance._initialized = False
-        return cls._instance
-
     def __init__(self):
-        """Initialize analyzer only once"""
-        if hasattr(self, "_initialized") and self._initialized:
-            return
-
         job_matching_logger.info("Initializing JobMatchingAnalyzer singleton instance")
         self.model_provider = ModelProvider(config, job_matching_logger)
         self.llm = self.model_provider.get_language_model()
         self.validator = InputValidator(config, job_matching_logger)
-        self.vectorstore_manager = VectorStoreManager(config, None, job_matching_logger)
+        self.vectorstore_manager = VectorStoreManager(
+            config, self.model_provider, job_matching_logger
+        )
         self.matching_chain = None
         self._chain_lock = threading.Lock()
-        self._initialized = True
         job_matching_logger.info("JobMatchingAnalyzer initialization completed")
 
     def _initialize_matching_chain(self):
@@ -164,14 +149,17 @@ class JobMatchingAnalyzer:
             }
 
 
-# Thread-safe singleton access
-def get_job_analyzer() -> JobMatchingAnalyzer:
-    """Get thread-safe job matching analyzer instance.
+_analyzer: JobMatchingAnalyzer | None = None
+_analyzer_lock = threading.Lock()
 
-    Returns:
-        JobMatchingAnalyzer: Singleton instance of job matching analyzer.
-    """
-    return JobMatchingAnalyzer()
+
+def get_job_analyzer() -> JobMatchingAnalyzer:
+    """Publish only a fully constructed analyzer. Failed starts may be retried."""
+    global _analyzer
+    with _analyzer_lock:
+        if _analyzer is None:
+            _analyzer = JobMatchingAnalyzer()
+        return _analyzer
 
 
 def process_job_description(text: str) -> Document:

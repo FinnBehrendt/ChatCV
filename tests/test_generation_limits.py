@@ -195,3 +195,48 @@ def test_job_switch_hides_form_and_denies_direct_access(site, monkeypatch):
         client.post("/job-match", json={"text": "Job skills " * 10}).status_code == 403
     )
     assert not models.mock_calls
+
+
+def test_concurrent_first_job_requests_share_one_analyzer(site, monkeypatch):
+    from threading import Barrier, BrokenBarrierError
+
+    from app.modules import job_matching as jobs
+
+    client, _, _ = site
+    client.app.state.generation_limiter = GenerationLimiter(
+        RateLimitConfig(burst_limit=2)
+    )
+    monkeypatch.setattr(routes, "analyze_job_match", jobs.analyze_job_match)
+    monkeypatch.setattr(jobs, "_analyzer", None)
+    start = Barrier(2)
+    competing = Barrier(2)
+
+    def provider(*args):
+        # Hold construction open for a competing initializer, if any.
+        try:
+            competing.wait(timeout=1)
+        except BrokenBarrierError:
+            pass
+        return Mock()
+
+    factory = Mock(side_effect=provider)
+    monkeypatch.setattr(jobs, "ModelProvider", factory)
+    monkeypatch.setattr(jobs, "InputValidator", Mock())
+    store = Mock()
+    store.as_retriever.return_value.invoke.return_value = []
+    manager = Mock()
+    manager.return_value.get_vectorstore.return_value = store
+    monkeypatch.setattr(jobs, "VectorStoreManager", manager)
+    chain = Mock()
+    chain.return_value.invoke.return_value = "Matched"
+    monkeypatch.setattr(jobs, "create_stuff_documents_chain", chain)
+
+    def submit(_):
+        start.wait(timeout=5)
+        return client.post("/job-match", json={"text": "Job responsibilities " * 5})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, range(2)))
+    assert [r.json()["analysis"] for r in responses] == ["Matched", "Matched"]
+    factory.assert_called_once()
+    chain.assert_called_once()
