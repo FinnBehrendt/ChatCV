@@ -3322,3 +3322,21 @@ def test_v2_architecture_is_local_and_tracks_only_the_current_turn(
     expect(report).to_have_count(0)
     delete_current(page)
     expect(report).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("preview", [False, True])
+def test_browser_shows_generation_quota_and_preserves_draft(browser_page, preview):
+    page = browser_page
+    main.config.rate_limit.burst_limit = 1
+    main.config.rate_limit.requests_per_minute = 1
+    if preview:
+        page.goto(page.url + "v2")
+    field = page.get_by_role("textbox") if preview else page.locator("#chat-query")
+    field.fill("Discuss ALPHA")
+    assert page.request.post(page.url.split("/v2")[0].rstrip("/") + "/summary").ok
+    field.press("Enter")
+    notice = page.get_by_role("alert") if preview else page.locator("#chat-status")
+    expect(notice).to_contain_text("Try again in", timeout=2500)
+    expect(field).to_have_value("Discuss ALPHA")

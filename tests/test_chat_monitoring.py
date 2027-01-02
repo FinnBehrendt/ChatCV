@@ -1507,3 +1507,23 @@ def test_summary_progress_protocol(client, pilot, monkeypatch, fail, detailed):
         *([] if fail else [("history", "active"), ("history", "completed")]),
         ("request", "failed" if fail else "completed"),
     ]
+
+
+def test_throttled_stream_has_one_technical_report_and_no_content(client, pilot):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    pilot.settings.rate_limit.burst_limit = 1
+    pilot.settings.rate_limit.requests_per_minute = 1
+    first = client.post(CHATS).json()["id"]
+    second = client.post(CHATS).json()["id"]
+    headers = {"Accept": "application/x-ndjson", "X-ChatCV-Progress": "stages"}
+    assert client.post(MESSAGES, json=question(first), headers=headers).is_success
+    result = client.post(MESSAGES, json=question(second), headers=headers)
+    assert result.status_code == 429
+    assert result.headers["content-type"] == "application/json"
+    assert client.get(f"{CHATS}/{second}").json()["turns"] == []
+    completed, rejected = pilot.receiver.reports
+    assert completed.selected
+    assert rejected.request_id == result.headers["x-request-id"]
+    assert rejected.outcome == "rejected"
+    assert rejected.content is None
+    assert not rejected.selected

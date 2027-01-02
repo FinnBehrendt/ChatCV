@@ -17,6 +17,7 @@ from app.rate_limit import GenerationLimiter
 def site(monkeypatch):
     monkeypatch.setattr(auth, "INVITE_CODES", {})
     monkeypatch.setattr(config, "conversation_db", "")
+    monkeypatch.setattr(config, "job_matching_enabled", True)
     monkeypatch.setattr(config.candidate.profile, "actions", ["chat", "summary"])
     monkeypatch.setattr(config, "rate_limit", RateLimitConfig(burst_limit=1))
     monkeypatch.setattr(routes, "advanced_analytics", Mock())
@@ -171,3 +172,26 @@ def test_summary_spends_one_token_and_rejected_chat_can_retry(
     clock[0] += 3_000_000_000
     assert client.post("/api/v1/messages", json=body).is_success
     assert models.summary.call_count == 2
+
+
+def test_job_matching_spends_the_same_budget(site):
+    client, models, _ = site
+    assert client.post(
+        "/job-match", json={"text": "Job responsibilities " * 5}
+    ).is_success
+    limited(client.post("/summary"))
+    models.job.assert_called_once()
+    models.summary.assert_not_called()
+
+
+def test_job_switch_hides_form_and_denies_direct_access(site, monkeypatch):
+    import main
+
+    client, models, _ = site
+    client.app.add_api_route("/", main.index)
+    monkeypatch.setattr(config, "job_matching_enabled", False)
+    assert 'id="job-matching-form"' not in client.get("/").text
+    assert (
+        client.post("/job-match", json={"text": "Job skills " * 10}).status_code == 403
+    )
+    assert not models.mock_calls

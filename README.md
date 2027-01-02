@@ -556,21 +556,75 @@ The Docker container runs anywhere. Deploy it to your favorite cloud platform - 
 
 ## Access Control
 
+Configure `INVITE_CODES` as one line of JSON in the environment or local
+`.env`. Compose forwards the same setting. Replace any demo invites before
+deployment. A shared active code grants access and shares a generation
+budget. Each visit still owns its own conversations.
 
-**Option 1: Keep it public**
-```bash
-INVITE_CODES={}
+```dotenv
+INVITE_CODES='{"replace-with-a-random-code":{"company":"Example","active":true}}'
 ```
-Perfect for personal websites or internal demos.
 
-**Option 2: Lock it down**
-```bash
-INVITE_CODES={
-  "RECRUITER1": {"company": "TechCorp", "recruiter": "Jane Smith", "active": true},
-  "DEMO2024": {"company": "Demo Access", "recruiter": "Public Demo", "active": true}
-}
-```
-Give specific people access with custom invite codes.
+Use `INVITE_CODES={}` for **intentional anonymous access**. The production
+profile no longer ships an active invite. With the shipped production YAML,
+omitting this setting now stops startup. Development without configured
+invites remains anonymous. Invalid JSON, empty code names and missing or
+non-boolean active flags fail startup. Use a single source for the code list.
+Check `GET /auth/status` in a fresh browser after changing access.
+
+### Shared generation budget
+
+One server-side token bucket covers `POST /chat`, `/summary`, `/job-match`
+and `/api/v1/messages` (questions and summaries, JSON and NDJSON). It is
+keyed by a digest of the authenticated invite, or by the ASGI client host
+for anonymous traffic. Changing chats, cookies, ports or response formats
+does not replenish a bucket. Anonymous clients sharing an IP compete for
+one budget. A missing client address has a shared fallback bucket.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `RATE_LIMIT_ENABLED` | `true` | Enforce admission. Disabling **removes** the quota. |
+| `RATE_LIMIT_REQUESTS_PER_MINUTE` | 20 in production, 100 in development | Positive integer refill rate, continuous over time. |
+| `RATE_LIMIT_BURST` | 5 | Positive integer capacity, initially full. |
+| `JOB_MATCHING_ENABLED` | `true` | Set to `false` to hide the original job form and reject direct calls with 403. |
+
+The two numeric settings override `rate_limit.requests_per_minute` and
+`rate_limit.burst_limit`. The legacy `rate_limit_ms` is not a second server
+limit. At production defaults five attempts can start immediately, then
+one token returns every three seconds. This is a sustained rate with a
+burst allowance, not a fixed count in every sliding minute.
+
+A denied attempt returns [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585#section-4)
+with JSON `detail` and `Retry-After` in whole seconds before a stream opens
+or inference starts. Wait at least that long before retrying. Other callers
+may spend the next token first. A denial writes no turn and leaves the
+client message ID available. Each admitted attempt costs one token even if
+later validation, reservation or inference fails or the visitor stops it.
+Reading history, signing in, deleting chats and stopping streams do not
+spend tokens. Those endpoints need independent perimeter protection.
+
+### Deployment limits and verification
+
+- Run **one instance with one worker**. Restarting clears the in-memory
+  budgets, including when chat history is persistent. The limiter tracks
+  at most 4,096 identities. At capacity, new callers wait for a slot
+  instead of evicting an active budget.
+- The app uses the host supplied by ASGI. Configure [Uvicorn proxy trust](https://uvicorn.dev/settings/#http)
+  only for your forwarding proxies. Overwrite untrusted forwarding headers
+  at the edge and prevent direct access to the backend. Otherwise clients
+  may all appear as the proxy or supply their own apparent IP.
+- Default input ceilings are 1,000 characters for visitor questions and
+  5,000 for job text. The legacy summary style allows 64 characters.
+  Limit total body size at the proxy before JSON parsing.
+- One attempt may trigger multiple provider calls. Distinct callers can
+  generate concurrently. Set provider spending caps and upstream concurrency
+  limits separately. In an emergency, block all four generation routes at
+  the ingress or stop the app. Apply configuration changes by restarting
+  Pixi or recreating the Compose service with `docker compose up -d`.
+- Run `pixi run --locked python -m pytest -q tests/test_rate_limit.py tests/test_generation_limits.py`
+  for virtual-clock saturation and recovery tests. The HTTP load test sends
+  three waves of 60 requests through 12 client threads with a mocked model.
+  It checks admission counts, not real provider or network throughput.
 
 ---
 

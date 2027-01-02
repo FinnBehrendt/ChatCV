@@ -165,6 +165,7 @@
                 </section>
             </div>
 
+            {% if job_matching_enabled %}
             <!-- Job Matching Section -->
             <section class="mt-8 p-6 bg-blue-50 rounded-lg border">
                 <h2 class="text-xl font-semibold mb-4">Job Matching</h2>
@@ -205,6 +206,7 @@
                      aria-label="Job matching analysis results">
                 </div>
             </section>
+            {% endif %}
         </div>
     </div>
 </main>
@@ -494,24 +496,21 @@
     // API Communication
     class APIClient {
         static async makeAuthenticatedRequest(url, options = {}) {
-            // If authentication is disabled, make request without auth check
-            if (!AppState.authEnabled) {
-                return fetch(url, {
-                    ...options,
-                    credentials: 'include'
-                });
-            }
-
-            // If authentication is enabled, check if user is authenticated
-            if (!AppState.isAuthenticated) {
+            if (AppState.authEnabled && !AppState.isAuthenticated) {
                 UIManager.showLoginModal();
                 throw new Error('Authentication required');
             }
-
-            return fetch(url, {
-                ...options,
-                credentials: 'include'
-            });
+            const response = await fetch(url, { ...options, credentials: 'include' });
+            if (response.status === 429) {
+                const delay = Number(response.headers.get('Retry-After'));
+                const message = Number.isSafeInteger(delay) && delay > 0
+                    ? `Too many requests. Try again in ${delay} ${delay === 1 ? 'second' : 'seconds'}.`
+                    : 'Too many requests. Please try again later.';
+                const error = new Error(message);
+                error.code = 'rate_limited';
+                throw error;
+            }
+            return response;
         }
 
         static async submitQuery(query) {
@@ -771,7 +770,7 @@
                 ConversationSync.resume();
             }
         });
-        JobMatchingManager.initialize();
+        if (document.getElementById("job-matching-form")) JobMatchingManager.initialize();
 
         // Event Handlers
         Elements.loginForm.addEventListener('submit', async (event) => {
@@ -862,8 +861,8 @@
                 let errorMessage = 'An error occurred. Please try again.';
                 if (error.message === 'Authentication required') {
                     errorMessage = 'Please log in to continue.';
-                } else if (error.message.includes('HTTP 429')) {
-                    errorMessage = 'Rate limit exceeded. Please wait a moment.';
+                } else if (error.code === 'rate_limited') {
+                    errorMessage = error.message;
                 }
 
                 userMessage.remove();
@@ -914,7 +913,7 @@
                     errorMessage = 'Please log in to continue.';
                 }
 
-                Elements.summaryDiv.innerHTML = errorMessage;
+                Elements.summaryDiv.textContent = error.code === 'rate_limited' ? error.message : errorMessage;
             }
         });
 

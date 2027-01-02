@@ -34,10 +34,10 @@ async function request<T>(
     }),
   });
   if (!response.ok) {
-    // Only a rejected question carries a reason written for visitors.
+    // Rejected questions and quota responses carry visitor-facing details.
     // Schema errors use the same status with a list instead of a string.
     const detail =
-      response.status === 422
+      response.status === 422 || response.status === 429
         ? (await response.json().catch(() => undefined))?.detail
         : undefined;
     throw new RequestError(
