@@ -176,6 +176,13 @@ export function useChat(enabled: boolean) {
       setHistory(list);
       setAccess(checked);
       setBlocked(false);
+      // A late stop may race with a committed turn whose final frame was lost.
+      const current = live.current;
+      const attempt = current.attempt;
+      if (attempt && data?.turns.some(turn => turn.client_message_id === attempt.client_message_id)) {
+        const answeredDraft = attempt.action === "question" && current.draft.trim() === attempt.text;
+        update(current, { attempt: undefined, ...(answeredDraft && { draft: "" }) });
+      }
       setChat(data);
     } catch (error) {
       if (read !== reads.current) return;
@@ -282,11 +289,16 @@ export function useChat(enabled: boolean) {
     const { controller, streamId, attempt } = target;
     if (!controller || !streamId || !attempt) return;
     try {
-      await request(chats + "/" + attempt.conversation_id + "/streams/" + streamId, "DELETE");
+      const response = await fetch(chats + "/" + attempt.conversation_id + "/streams/" + streamId, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) throw new Error("Stop failed");
     } catch {
       update(target, { notice: "Could not confirm cancellation. Check chat history." });
     } finally {
       controller.abort();
+      if (target === live.current && target.attempt === attempt) await restore();
     }
   }
 
@@ -367,6 +379,7 @@ export function useChat(enabled: boolean) {
       await restore();
     } catch (error) {
       if (version !== revision.current || controller.signal.aborted) return;
+      if (error instanceof RequestError && error.message === "aborted") return;
       if (error instanceof Error && error.message === "review_changed") {
         update(target, {
           sharing: "checking",

@@ -1283,3 +1283,67 @@ def test_only_owner_can_stop_pending_stream_before_review_or_scoring(client, pil
     assert report.outcome == "aborted" and report.content is None
     transcript = client.get(f"{CHATS}/{identifier}").json()
     assert transcript["turns"] == [] and transcript["review"]["questions"] == []
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_rejected_summary_never_reaches_transport_or_history(
+    client, pilot, monkeypatch, streaming
+):
+    from app.modules.guardrails import QueryValidator
+
+    pilot.settings.candidate.profile.actions = ["chat", "summary"]
+    identifier = client.post(CHATS).json()["id"]
+    monkeypatch.setattr(
+        routes,
+        "get_auto_summary",
+        lambda *args, **kwargs: {"summary_md": "hidden rejected model output"},
+    )
+
+    def reject(self, text):
+        raise ValueError("private rejection")
+
+    monkeypatch.setattr(QueryValidator, "validate_response_output", reject)
+    result = client.post(
+        MESSAGES,
+        headers=STREAM if streaming else {},
+        json={
+            "action": "summary",
+            "conversation_id": identifier,
+            "client_message_id": "brief",
+            "style": "bullet",
+        },
+    )
+    assert "hidden rejected model output" not in result.text
+    if streaming:
+        assert json.loads(result.text.splitlines()[-1])["event"] == "error"
+    else:
+        assert result.status_code == 502
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
+
+
+def test_stop_during_progress_write_prevents_inference(client, pilot, monkeypatch):
+    pilot.settings.candidate.profile.actions = ["chat", "summary"]
+    identifier = client.post(CHATS).json()["id"]
+    request = client.build_request(
+        "POST", MESSAGES, headers=STREAM, json=question(identifier)
+    )
+    called = Event()
+
+    def model(*args, **kwargs):
+        called.set()
+        raise AssertionError("Cancelled request started inference")
+
+    monkeypatch.setattr(routes, "get_chat_completion", model)
+    frames = []
+
+    async def send(message):
+        if message.get("body"):
+            frame = json.loads(message["body"])
+            frames.append(frame)
+            if frame["event"] == "progress":
+                path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
+                assert client.delete(path).status_code == 204
+
+    asyncio.run(stream_asgi(request, asyncio.Event().wait, send))
+    assert not called.is_set()
+    assert frames[-1]["code"] == "aborted"

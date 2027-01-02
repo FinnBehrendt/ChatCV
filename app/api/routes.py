@@ -1,6 +1,6 @@
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from functools import partial
 from typing import Annotated, Any
 from uuid import uuid4
@@ -33,7 +33,7 @@ from app.modules.conversations import (
     digest,
     get_conversation_store,
 )
-from app.modules.guardrails import QueryRejected
+from app.modules.guardrails import QueryRejected, QueryValidator
 from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
@@ -375,6 +375,10 @@ async def _generate(
                     or not content.strip()
                 ):
                     raise HTTPException(502, "Summary unavailable")
+                validator = QueryValidator(config, api_logger)
+                content = await _inference(
+                    request, validator.validate_response_output, content
+                )
                 turn = Turn(
                     type="summary",
                     request_id=request_id or str(uuid4()),
@@ -741,8 +745,13 @@ class MessageStream(StreamingResponse):
                 group.cancel_scope.cancel()
 
             group.start_soon(watch)
-            await self.stream_response(send)
-            group.cancel_scope.cancel()
+            try:
+                await self.stream_response(send)
+            finally:
+                # Close suspended yields on a failed or cancelled write.
+                if isinstance(self.body_iterator, AsyncGenerator):
+                    await self.body_iterator.aclose()
+                group.cancel_scope.cancel()
 
 
 STREAM = "application/x-ndjson"
@@ -829,13 +838,30 @@ async def post_message(
     request.state.streaming = True
 
     async def events() -> AsyncIterator[str]:
-        yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
-        yield '{"event":"progress"}\n'
+        # A DELETE can arrive while a slow client is receiving progress.
+        # The worker replaces this callback on admission without yielding.
+        stopped = False
+        key = (conversation.id, request_id)
+
+        def stop_before_admission() -> None:
+            nonlocal stopped
+            stopped = True
+            observation = getattr(request.state, "chat_observation", None)
+            if observation is not None:
+                observation.outcome = "aborted"
+
+        conversations.streams[key] = stop_before_admission
+        try:
+            yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
+            yield '{"event":"progress"}\n'
+        finally:
+            conversations.streams.pop(key, None)
         try:
             with anyio.CancelScope() as scope:
                 request.state.cancel_stream = scope.cancel
-                turn = await answer()
-            if scope.cancel_called:
+                if not stopped:
+                    turn = await answer()
+            if stopped or scope.cancel_called:
                 yield '{"event":"error","status":409,"code":"aborted"}\n'
                 return
         except HTTPException as error:

@@ -3150,3 +3150,34 @@ def test_v2_stop_keeps_draft_and_discards_late_answer(browser_page, model_server
     page.reload()
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
     expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_v2_stop_after_commit_reconciles_history(browser_page, model_server):
+    page = browser_page
+    page.goto(page.url + "v2")
+    # Keep the last frames in transit after the real server has committed.
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+            const response = await original(...args);
+            if (!response.url.endsWith("/api/v1/messages")) return response;
+            const lines = (await response.text()).split("\\n");
+            const stream = new ReadableStream({
+                start(controller) {
+                    const prefix = lines.slice(0, 2).join("\\n") + "\\n";
+                    controller.enqueue(new TextEncoder().encode(prefix));
+                    args[1].signal.addEventListener("abort", () => controller.error(new Error("aborted")));
+                }
+            });
+            return new Response(stream, {headers: response.headers});
+        };
+    }""")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    page.get_by_role("button", name="Stop answer").click()
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible(timeout=2500)
+    expect(field).to_have_value("")
+    assert model_server.answer_requests == 1
