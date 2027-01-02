@@ -43,14 +43,22 @@ class GenerationLimiter:
                 del self._full_at[oldest]
 
             if key not in self._full_at and len(self._full_at) >= self._capacity:
-                # Never reset a caller's quota under high identity churn.
-                wait = next(iter(self._full_at.values())) - now
-            else:
-                full_at = max(self._full_at.get(key, now), now) + _MINUTE
-                wait = full_at - now - self._burst
-                if wait <= 0:
-                    self._full_at[key] = full_at
-                    self._full_at.move_to_end(key)
-                    return 0
-            second = self._rate * _SECOND
-            return (wait + second - 1) // second
+                # Admission order differs from refill order after bursts.
+                # Scan only on saturation and never discard a live budget.
+                earliest = min(self._full_at, key=self._full_at.__getitem__)
+                wait = self._full_at[earliest] - now
+                if wait > 0:
+                    return self._seconds(wait)
+                del self._full_at[earliest]
+
+            full_at = max(self._full_at.get(key, now), now) + _MINUTE
+            wait = full_at - now - self._burst
+            if wait > 0:
+                return self._seconds(wait)
+            self._full_at[key] = full_at
+            self._full_at.move_to_end(key)
+            return 0
+
+    def _seconds(self, wait: int) -> int:
+        second = self._rate * _SECOND
+        return (wait + second - 1) // second

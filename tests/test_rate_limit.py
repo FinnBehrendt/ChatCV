@@ -52,3 +52,19 @@ def test_parallel_load_cannot_overdraw():
             assert waits.count(0) == expected
             assert waits.count(1) == 1000 - expected
             now += 600_000_000 if expected == 5 else 60_000_000_000
+
+
+def test_full_table_uses_earliest_refill_even_after_a_large_burst():
+    now = 0
+    limiter = GenerationLimiter(
+        RateLimitConfig(requests_per_minute=20, burst_limit=5),
+        clock=lambda: now,
+        capacity=2,
+    )
+    assert [limiter.retry_after("heavy") for _ in range(5)] == [0] * 5
+    assert limiter.retry_after("light") == 0
+    assert limiter.retry_after("new") == 3
+    now = 3_000_000_000
+    assert limiter.retry_after("new") == 0
+    assert limiter.retry_after("heavy") == 0
+    assert limiter.retry_after("heavy") == 3

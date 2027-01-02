@@ -427,12 +427,14 @@ export function useChat(enabled: boolean, panel: boolean) {
         await restore();
         return;
       }
+      const failureNotice = (error instanceof RequestError && error.detail) ||
+        "Could not answer. Review your question and try again.";
       if (live.current !== target) {
         if (error instanceof Error && error.message === "401") requireLogin();
         else if (error instanceof Error && ["404", "409", "expired"].includes(error.message)) {
           void restore();
         }
-        else update(target, { notice: "Could not answer. Review your question and try again." });
+        else update(target, { notice: failureNotice });
         return;
       }
       if (error instanceof Error && error.message === "401") {
@@ -463,8 +465,7 @@ export function useChat(enabled: boolean, panel: boolean) {
       setNotice(
         error instanceof Error && error.message === "busy"
           ? "Conversation is busy. Wait for the current answer and try again."
-          : ((error instanceof RequestError && error.detail) ||
-              "Could not answer. Review your question and try again."),
+          : failureNotice,
       );
     } finally {
       if (version === revision.current && target.controller === controller) {

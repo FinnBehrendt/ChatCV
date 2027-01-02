@@ -293,9 +293,14 @@ async def _identify_chat_user(
     return user_code
 
 
+class QuotaExceeded(BaseModel):
+    detail: str
+
+
 _limiter_lock = Lock()
 _LIMIT_RESPONSE: dict[int | str, dict[str, Any]] = {
     429: {
+        "model": QuotaExceeded,
         "description": "Generation quota exhausted. Retry after the indicated seconds.",
         "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
     }

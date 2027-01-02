@@ -240,3 +240,15 @@ def test_concurrent_first_job_requests_share_one_analyzer(site, monkeypatch):
     assert [r.json()["analysis"] for r in responses] == ["Matched", "Matched"]
     factory.assert_called_once()
     chain.assert_called_once()
+
+
+def test_quota_contract_includes_json_detail_and_retry_header(site):
+    client, _, _ = site
+    schema = client.get("/openapi.json").json()
+    for path in ("/chat", "/summary", "/job-match", "/api/v1/messages"):
+        response = schema["paths"][path]["post"]["responses"]["429"]
+        assert response["headers"]["Retry-After"]["schema"]["minimum"] == 1
+        body = response["content"]["application/json"]["schema"]
+        model = schema["components"]["schemas"][body["$ref"].split("/")[-1]]
+        assert "detail" in model["required"]
+        assert model["properties"]["detail"]["type"] == "string"

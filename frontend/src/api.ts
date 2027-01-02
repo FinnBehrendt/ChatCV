@@ -485,6 +485,11 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** QuotaExceeded */
+        QuotaExceeded: {
+            /** Detail */
+            detail: string;
+        };
         /** ReviewStatus */
         ReviewStatus: {
             /**
@@ -763,7 +768,9 @@ export interface operations {
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
             };
         };
     };
@@ -802,7 +809,9 @@ export interface operations {
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
             };
         };
     };
@@ -830,7 +839,9 @@ export interface operations {
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
             };
         };
     };
@@ -1055,7 +1066,9 @@ export interface operations {
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
             };
         };
     };
