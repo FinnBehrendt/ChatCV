@@ -395,15 +395,21 @@ export function useChat(enabled: boolean, panel: boolean) {
           progress: (streamId) => update(target, { streamId }),
           report: panel ? ({ stage, status }) => {
             if (target.controller === controller && target.stages && !controller.signal.aborted) {
-              update(target, { stages: { ...target.stages, [stage]: status } });
+              const stages = { ...target.stages, [stage]: status };
+              const ended = stage === "request" && status !== "active";
+              // Never infer the outcome of an unfinished step from the request.
+              update(target, {
+                stages: ended && Object.values(stages).includes("active") ? undefined : stages,
+              });
             }
           } : undefined,
         });
         await target.pendingStream;
       } catch (error) {
         // The server may have committed the previous attempt before the connection failed.
-        if (!(error instanceof Error && error.message === "duplicate"))
-          throw error;
+        if (!(error instanceof RequestError && error.message === "duplicate")) throw error;
+        // The rejected retry cannot describe the original turn's progress.
+        update(target, { stages: undefined });
       }
       if (version !== revision.current || saved.current.get(id) !== target) return;
       target.attempt = undefined;

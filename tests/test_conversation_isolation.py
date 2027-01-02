@@ -2355,13 +2355,19 @@ def test_v2_restore_failure_requires_retry_and_missing_locks_keep_the_draft(
 
 @pytest.mark.browser
 @pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("panel", [False, True])
 def test_v2_lost_response_can_be_retried_without_duplicate_inference(
-    browser_page, model_server
+    browser_page, model_server, panel
 ):
+    main.config.candidate.profile.architecture_panel = panel
     page = browser_page
     page.goto(page.url + "v2")
+    if panel:
+        page.get_by_text("How it works", exact=True).click()
 
     def lose_response(route):
+        header = route.request.headers.get("x-chatcv-progress")
+        assert header == ("stages" if panel else None)
         assert route.fetch().ok
         route.abort()
 
@@ -2375,6 +2381,53 @@ def test_v2_lost_response_can_be_retried_without_duplicate_inference(
     expect(field).to_have_value("")
     assert model_server.answer_requests == 1
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(1)
+    expect(page.get_by_role("region", name="Your request")).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize(
+    "missing", ["all", "request", "retrieval", "answer", "history", "summary"]
+)
+def test_v2_incomplete_progress_falls_back_to_examples(browser_page, missing):
+    main.config.candidate.profile.architecture_panel = True
+    page = browser_page
+    page.goto(page.url + "v2")
+    page.get_by_text("How it works", exact=True).click()
+
+    def omit_progress(route):
+        response = route.fetch()
+        frames = [json.loads(line) for line in response.text().splitlines()]
+        remaining = [
+            frame
+            for frame in frames
+            if frame["event"] != "progress"
+            or (
+                missing != "all"
+                and (frame["stage"], frame["status"]) != (missing, "completed")
+            )
+        ]
+        assert len(remaining) < len(frames)
+        route.fulfill(
+            response=response,
+            body="".join(json.dumps(frame) + "\n" for frame in remaining),
+        )
+
+    page.route("**/api/v1/messages", omit_progress, times=1)
+    field = page.get_by_role("textbox")
+    if missing == "summary":
+        page.get_by_role("button", name="Summary", exact=True).click()
+        page.get_by_role("button", name="Generate summary").click()
+        answer = "Example Candidate develops Python software."
+    else:
+        field.fill("Discuss ALPHA")
+        field.press("Enter")
+        answer = "Topics: ALPHA"
+    expect(page.get_by_text(answer, exact=True)).to_be_visible()
+    expect(field).to_be_editable()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.get_by_role("region", name="Your request")).to_have_count(0)
+    expect(page.get_by_role("combobox", name="Illustrative example")).to_be_visible()
 
 
 @pytest.mark.browser

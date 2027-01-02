@@ -600,9 +600,10 @@ The panel opts into `X-ChatCV-Progress: stages` on the existing NDJSON
 message request. Each progress frame carries only an event name, stage
 (`request`, `retrieval`, `answer`, `summary`, `history`) and status
 (`active`, `completed`, `skipped`, `failed`, `cancelled`). The display lasts
-until another submission, conversation switch, reset or reload. If a stream
-provides no stages or ends without a reported outcome, examples remain
-available. No monitoring service, judge or extra inference runs for the panel.
+until another submission, conversation switch, reset or reload. The panel
+falls back to examples if progress is missing, a step remains active at the
+end of the request, or a retry recovers an already saved turn. No monitoring
+service, judge or extra inference runs for the panel.
 
 By default, conversations and logins live in memory and disappear at restart.
 To retain full questions, summaries, answers and public sources across restarts,
