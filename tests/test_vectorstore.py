@@ -160,3 +160,36 @@ def test_passage_ids_survive_reindexing_and_distinguish_repeated_text(
     Path(config.data.about_me_path).write_text("Different content")
     changed = manager.get_vectorstore().get(where={"source": "about_me"})
     assert set(changed["ids"]).isdisjoint(first["ids"])
+
+
+def test_parallel_cold_index_is_ingested_once(manager, mocker):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, BrokenBarrierError
+
+    start = Barrier(2)
+    competing = Barrier(2)
+    collection = mocker.Mock(metadata={})
+    collection.count.return_value = 1
+    collection.modify.side_effect = lambda metadata: setattr(
+        collection, "metadata", metadata
+    )
+    mocker.patch.object(
+        manager, "_open_collection", return_value=(mocker.Mock(), collection)
+    )
+
+    def ingest(*args):
+        try:
+            competing.wait(timeout=1)
+        except BrokenBarrierError:
+            pass
+        return 1
+
+    writes = mocker.patch.object(manager, "_ingest_documents", side_effect=ingest)
+
+    def open_index(_):
+        start.wait(timeout=5)
+        return manager.get_vectorstore()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(open_index, range(2)))
+    writes.assert_called_once()

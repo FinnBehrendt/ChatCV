@@ -485,6 +485,11 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** QuotaExceeded */
+        QuotaExceeded: {
+            /** Detail */
+            detail: string;
+        };
         /** ReviewStatus */
         ReviewStatus: {
             /**
@@ -757,6 +762,16 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Generation quota exhausted. Retry after the indicated seconds. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
+            };
         };
     };
     summary_summary_post: {
@@ -788,6 +803,16 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Generation quota exhausted. Retry after the indicated seconds. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
+                };
+            };
         };
     };
     job_match_endpoint_job_match_post: {
@@ -806,6 +831,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Generation quota exhausted. Retry after the indicated seconds. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
                 };
             };
         };
@@ -1023,6 +1058,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Generation quota exhausted. Retry after the indicated seconds. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaExceeded"];
                 };
             };
         };

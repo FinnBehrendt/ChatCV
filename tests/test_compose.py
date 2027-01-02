@@ -24,6 +24,8 @@ def test_default_compose_only_runs_app_and_preserves_endpoint_settings(
         pytest.skip("Compose plugin is not installed")
     env_file = tmp_path / "compose.env"
     env_file.write_text(
+        'INVITE_CODES={"demo":{"active":true}}\n'
+        "RATE_LIMIT_REQUESTS_PER_MINUTE=12\nRATE_LIMIT_BURST=2\nJOB_MATCHING_ENABLED=false\n"
         "LLM_PROVIDER=openai_compatible\nLLM_BASE_URL=https://chat.example/v1\n"
         "LLM_MODEL=synthetic-chat\nLLM_API_KEY=synthetic-chat-key\n"
         "EMBEDDING_PROVIDER=openai_compatible\nEMBEDDING_MODEL=synthetic-embedding\n"
@@ -50,3 +52,7 @@ def test_default_compose_only_runs_app_and_preserves_endpoint_settings(
     assert app["environment"]["LLM_MODEL"] == "synthetic-chat"
     assert app["environment"]["LLM_API_KEY"] == "synthetic-chat-key"
     assert app["environment"]["EMBEDDING_API_KEY"] == "synthetic-embedding-key"
+    assert json.loads(app["environment"]["INVITE_CODES"]) == {"demo": {"active": True}}
+    assert app["environment"]["RATE_LIMIT_REQUESTS_PER_MINUTE"] == "12"
+    assert app["environment"]["RATE_LIMIT_BURST"] == "2"
+    assert app["environment"]["JOB_MATCHING_ENABLED"] == "false"

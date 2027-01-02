@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+from threading import Lock
 
 import chromadb
 from langchain_chroma import Chroma
@@ -13,6 +14,9 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.config import AppConfig
 from app.modules.guardrails import InputValidator
 from app.modules.model_provider import ModelProvider
+
+# Chat and job matching have separate managers but share the local collection.
+_index_lock = Lock()
 
 
 def _file_digest(path: str) -> str:
@@ -53,15 +57,16 @@ class VectorStoreManager:
 
     def get_vectorstore(self) -> Chroma:
         """Open the matching collection and only ingest missing or incomplete data."""
-        index_id = self._compute_index_id()
-        store, collection = self._open_collection(index_id)
-        expected = (collection.metadata or {}).get("passage_count")
-        if not expected or collection.count() != expected:
-            count = self._ingest_documents(store, index_id)
-            # Publish completeness only after all embedding batches succeeded.
-            collection.modify(metadata={"passage_count": count})
-        self.index_id = index_id
-        return store
+        with _index_lock:
+            index_id = self._compute_index_id()
+            store, collection = self._open_collection(index_id)
+            expected = (collection.metadata or {}).get("passage_count")
+            if not expected or collection.count() != expected:
+                count = self._ingest_documents(store, index_id)
+                # Publish completeness only after all embedding batches succeeded.
+                collection.modify(metadata={"passage_count": count})
+            self.index_id = index_id
+            return store
 
     def _open_collection(self, index_id: str) -> tuple[Chroma, chromadb.Collection]:
         name = f"chatcv-{index_id}"

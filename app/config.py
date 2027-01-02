@@ -1,9 +1,11 @@
+import json
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -15,7 +17,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, NoDecode
 
 
 class LLMConfig(BaseModel):
@@ -73,8 +75,8 @@ class RateLimitConfig(BaseModel):
     """Configuration for rate limiting API requests."""
 
     enabled: bool = True
-    requests_per_minute: int = 20
-    burst_limit: int = 5
+    requests_per_minute: int = Field(default=20, gt=0)
+    burst_limit: int = Field(default=5, gt=0)
     rate_limit_ms: int = 3000
 
 
@@ -185,6 +187,7 @@ class AppConfig(BaseSettings):
 
     environment: str = Field(default="development")
     debug: bool = False
+    job_matching_enabled: bool = True
     conversation_retention_hours: int = Field(default=24, gt=0)
     review_mode: Literal["stats", "questions", "full"] = "stats"
     conversation_db: str = ""
@@ -212,10 +215,10 @@ class AppConfig(BaseSettings):
     logging: LoggingConfig = LoggingConfig()
     data: DataPaths = DataPaths()
     candidate: CandidateConfig = CandidateConfig()
-    invite_codes: dict[str, Any] = {}
-
-    # Environment variables for invite codes
-    invite_codes_env: str | None = Field(default=None, alias="INVITE_CODES")
+    # Keep environment values atomic until source precedence is resolved.
+    invite_codes: Annotated[dict[str, Any], NoDecode] = Field(
+        default_factory=dict, repr=False
+    )
 
     # Chat fallback response for guardrails
     chat_fallback_response: str = (
@@ -226,28 +229,42 @@ class AppConfig(BaseSettings):
         env_file = ".env"
         env_file_encoding = "utf-8"
         extra = "allow"
+        hide_input_in_errors = True
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "INVITE_CODES" in kwargs:
+            kwargs["invite_codes"] = kwargs.pop("INVITE_CODES")
+        super().__init__(**kwargs)
+
+    @field_validator("invite_codes", mode="before")
+    @classmethod
+    def validate_invites(cls, raw: object) -> dict[str, Any]:
+        return _access_codes(raw)
 
     @property
     def monitoring_enabled(self) -> bool:
         return self.monitoring_destination != "off"
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._load_invite_codes_from_env()
 
-    def _load_invite_codes_from_env(self):
-        """Load invite codes from environment variables."""
-        import json
-
-        # If INVITE_CODES environment variable is set, use it
-        if self.invite_codes_env:
-            try:
-                env_codes = json.loads(self.invite_codes_env)
-                self.invite_codes.update(env_codes)
-            except json.JSONDecodeError as e:
-                print(
-                    f"Warning: Invalid JSON in INVITE_CODES environment variable: {e}"
-                )
+def _access_codes(raw: object) -> dict[str, Any]:
+    """Reject malformed access rules without echoing credentials."""
+    codes = raw
+    if isinstance(raw, str):
+        try:
+            codes = json.loads(raw)
+        except ValueError:
+            raise ValueError("INVITE_CODES must be a JSON object") from None
+    if not isinstance(codes, dict) or any(
+        not isinstance(key, str)
+        or not key.strip()
+        or not isinstance(info, dict)
+        or not isinstance(info.get("active"), bool)
+        for key, info in codes.items()
+    ):
+        raise ValueError(
+            "INVITE_CODES requires nonempty codes with a boolean active field"
+        )
+    return codes
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -272,6 +289,24 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return base
 
 
+def _local_environment() -> dict[str, str | None]:
+    path = Path(".env")
+    if not path.is_file():
+        return {}
+    # dotenv_values silently skips syntax errors. A skipped access rule
+    # could otherwise leave a development server open to anonymous users.
+    with path.open(encoding="utf-8") as stream:
+        for binding in parse_stream(stream):
+            if binding.error or (
+                binding.key == "INVITE_CODES" and binding.value is None
+            ):
+                raise ValueError(
+                    "Invalid .env declaration. Check INVITE_CODES and quoting."
+                )
+        stream.seek(0)
+        return dotenv_values(stream=stream)
+
+
 def load_config() -> AppConfig:
     """
     Load and merge configuration from YAML files and environment variables.
@@ -283,7 +318,18 @@ def load_config() -> AppConfig:
     Returns:
         AppConfig: The loaded and merged application configuration.
     """
-    env = os.getenv("ENVIRONMENT", "development")
+    dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {
+        "1",
+        "true",
+        "t",
+        "yes",
+        "y",
+    }
+    environment = {
+        **({} if dotenv_disabled else _local_environment()),
+        **os.environ,
+    }
+    env = environment.get("ENVIRONMENT") or "development"
     base = Path("config/base.yml")
     override = Path(f"config/{env}.yml")
 
@@ -304,22 +350,21 @@ def load_config() -> AppConfig:
             merged_data.get("candidate", {}).get("profile", {}).pop(
                 "project_options", None
             )
+        if "invite_codes" in override_data:
+            merged_data.pop("invite_codes", None)
         merged_data = deep_merge(merged_data, override_data)
 
-    # Flat model variables documented in .env.example must override nested YAML.
-    # Reading .env does not export credentials into the process environment.
-    dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {
-        "1",
-        "true",
-        "t",
-        "yes",
-        "y",
-    }
-    model_environment = {
-        **({} if dotenv_disabled else dotenv_values(".env")),
-        **os.environ,
-    }
-    model_fields = {
+    # Explicit public access is {}, never a missing production secret.
+    codes = environment.get("INVITE_CODES")
+    if codes is not None:
+        merged_data["invite_codes"] = codes
+    elif env == "production" and not merged_data.get("invite_codes"):
+        raise ValueError("Set INVITE_CODES in production ({} for public access)")
+
+    overrides = {
+        "RATE_LIMIT_REQUESTS_PER_MINUTE": ("rate_limit", "requests_per_minute"),
+        "RATE_LIMIT_BURST": ("rate_limit", "burst_limit"),
+        "RATE_LIMIT_ENABLED": ("rate_limit", "enabled"),
         "LLM_PROVIDER": ("llm", "provider"),
         "LLM_MODEL": ("llm", "model"),
         "LLM_TEMPERATURE": ("llm", "temperature"),
@@ -332,8 +377,8 @@ def load_config() -> AppConfig:
         "EMBEDDING_BASE_URL": ("embedding", "base_url"),
         "EMBEDDING_TIMEOUT": ("embedding", "timeout"),
     }
-    for variable, (section, field) in model_fields.items():
-        value = model_environment.get(variable)
+    for variable, (section, field) in overrides.items():
+        value = environment.get(variable)
         if value is not None and value.strip():
             merged_data.setdefault(section, {})[field] = value.strip()
 

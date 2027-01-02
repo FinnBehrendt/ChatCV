@@ -270,6 +270,8 @@ def visitors(
         chat_system_prompt="Answer about {candidate_name}. Context: {{context}}",
         summary_prompt_template="Summarize candidate documents for {candidate_name}: {{context}}",
     )
+    # History/capacity tests intentionally generate many turns in one burst.
+    settings.rate_limit.burst_limit = 200
     settings.candidate.name = "Example Candidate"
     monkeypatch.setattr(rag_pipeline, "config", settings)
     monkeypatch.setattr(summary_pipeline, "config", settings)
@@ -3320,3 +3322,53 @@ def test_v2_architecture_is_local_and_tracks_only_the_current_turn(
     expect(report).to_have_count(0)
     delete_current(page)
     expect(report).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("preview", [False, True])
+def test_browser_shows_generation_quota_and_preserves_draft(browser_page, preview):
+    page = browser_page
+    main.config.rate_limit.burst_limit = 1
+    main.config.rate_limit.requests_per_minute = 1
+    if preview:
+        page.goto(page.url + "v2")
+    field = page.get_by_role("textbox") if preview else page.locator("#chat-query")
+    field.fill("Discuss ALPHA")
+    assert page.request.post(page.url.split("/v2")[0].rstrip("/") + "/summary").ok
+    field.press("Enter")
+    notice = page.get_by_role("alert") if preview else page.locator("#chat-status")
+    expect(notice).to_contain_text("Try again in", timeout=2500)
+    expect(field).to_have_value("Discuss ALPHA")
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+def test_background_quota_notice_stays_with_rejected_draft(browser_page):
+    page = browser_page
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    field.press("Enter")
+    expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible()
+    held = []
+    page.route("**/api/v1/messages", lambda route: held.append(route))
+    field.fill("Discuss BETA")
+    with page.expect_request("**/api/v1/messages"):
+        field.press("Enter")
+    page.get_by_role("button", name="New chat", exact=True).click()
+    expect(field).to_be_editable()
+    field.fill("Separate draft")
+    with page.expect_event(
+        "requestfinished", predicate=lambda req: req.url.endswith("/api/v1/messages")
+    ):
+        held[0].fulfill(
+            status=429,
+            headers={"Retry-After": "17"},
+            json={"detail": "Try again in 17 seconds"},
+        )
+    expect(field).to_have_value("Separate draft")
+    expect(page.get_by_text("Try again in 17 seconds")).to_have_count(0)
+    open_history(page).get_by_role("button", name="Discuss ALPHA", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Try again in 17 seconds")
+    expect(field).to_have_value("Discuss BETA")

@@ -96,6 +96,7 @@ async def index(request: Request) -> HTMLResponse:
             "candidate_github": config.candidate.github,
             "cv_path": "/resume",
             "conversation_max_turns": config.conversation_max_turns,
+            "job_matching_enabled": config.job_matching_enabled,
         },
     )
 

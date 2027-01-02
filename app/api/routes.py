@@ -4,6 +4,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from functools import partial
+from threading import Lock
 from typing import Annotated, Any
 from uuid import uuid4
 
@@ -45,6 +46,7 @@ from app.modules.progress import Stage, Status, report, reporter
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation, http_outcome
+from app.rate_limit import GenerationLimiter
 from app.utils.analytics import AdvancedAnalytics, log_login_event
 from app.utils.logging_config import api_logger
 
@@ -291,7 +293,53 @@ async def _identify_chat_user(
     return user_code
 
 
-@router.post("/chat")
+class QuotaExceeded(BaseModel):
+    detail: str
+
+
+_limiter_lock = Lock()
+_LIMIT_RESPONSE: dict[int | str, dict[str, Any]] = {
+    429: {
+        "model": QuotaExceeded,
+        "description": "Generation quota exhausted. Retry after the indicated seconds.",
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+    }
+}
+
+
+def _admit_generation(
+    request: Request, user_code: str, text: str | None = None
+) -> None:
+    if text is not None and len(text) > config.security.max_query_length:
+        raise HTTPException(
+            422,
+            f"Query too long. Maximum {config.security.max_query_length} characters allowed.",
+        )
+    if not config.rate_limit.enabled:
+        return
+
+    # Auth has resolved the invite. Session rotation must not renew this budget.
+    if is_auth_enabled():
+        key = "invite:" + digest(user_code)
+    else:
+        peer = request.client.host if request.client else "unknown"
+        key = "peer:" + digest(peer)
+    with _limiter_lock:
+        limiter = getattr(request.app.state, "generation_limiter", None)
+        if limiter is None:
+            limiter = GenerationLimiter(config.rate_limit)
+            request.app.state.generation_limiter = limiter
+    delay = limiter.retry_after(key)
+    if delay:
+        unit = "second" if delay == 1 else "seconds"
+        raise HTTPException(
+            429,
+            f"Too many requests. Try again in {delay} {unit}.",
+            headers={"Retry-After": str(delay), "Cache-Control": "no-store"},
+        )
+
+
+@router.post("/chat", responses=_LIMIT_RESPONSE)
 async def chat(
     request: Request,
     response: Response,
@@ -304,6 +352,7 @@ async def chat(
 
     Processes the query, logs interaction details, and returns the chat completion result.
     """
+    _admit_generation(request, user_code, query)
     conversation = _open_conversation(request, response, conversations)
     return await _generate(
         request,
@@ -487,10 +536,10 @@ async def _generate(
     return result
 
 
-@router.post("/summary")
+@router.post("/summary", responses=_LIMIT_RESPONSE)
 async def summary(
     request: Request,
-    style: str = Query("bullet"),
+    style: str = Query("bullet", max_length=64),
     user_code: str = Depends(require_auth),
 ):
     """
@@ -498,6 +547,7 @@ async def summary(
 
     Logs summary generation details and returns the summary result.
     """
+    _admit_generation(request, user_code)
     user_info = get_user_info(user_code)
     company = user_info.get("company", "Unknown")
 
@@ -527,7 +577,7 @@ async def summary(
     return result
 
 
-@router.post("/job-match")
+@router.post("/job-match", responses=_LIMIT_RESPONSE)
 async def job_match_endpoint(request: Request, user_code: str = Depends(require_auth)):
     """
     Perform job description matching analysis for authenticated users.
@@ -535,19 +585,28 @@ async def job_match_endpoint(request: Request, user_code: str = Depends(require_
     Accepts JSON with text input, processes the job description,
     performs analysis, and returns the matching results.
     """
+    if not config.job_matching_enabled:
+        raise HTTPException(403, "Job matching disabled")
+    try:
+        body = await request.json()
+    except ValueError as error:
+        raise HTTPException(400, "Invalid job description") from error
+    text_input = body.get("text") if isinstance(body, dict) else None
+    if (
+        not isinstance(text_input, str)
+        or len(text_input) > config.security.max_job_text_length
+    ):
+        raise HTTPException(
+            400,
+            f"Expected job text up to {config.security.max_job_text_length} characters",
+        )
+    _admit_generation(request, user_code)
     user_info = get_user_info(user_code)
     company = user_info.get("company", "Unknown")
     session_token = request.cookies.get("session_token")
 
-    api_logger.info("Job matching request received from %s", company)
-
     try:
-        # Parse JSON data for text input only
-        body = await request.json()
-        text_input = body.get("text")
-
-        # Process job description from text only
-        job_description = process_job_description(text=str(text_input))
+        job_description = process_job_description(text=text_input)
 
         # Prepare user metadata for LangSmith
         user_metadata = {"company": company}
@@ -556,7 +615,9 @@ async def job_match_endpoint(request: Request, user_code: str = Depends(require_
         start_time = time.time()
 
         # Perform job matching analysis
-        analysis_result = analyze_job_match(job_description, user_metadata)
+        analysis_result = await run_in_threadpool(
+            analyze_job_match, job_description, user_metadata
+        )
 
         response_time = time.time() - start_time
 
@@ -839,7 +900,10 @@ def stream_requested(request: Request) -> bool:
 @router.post(
     "/api/v1/messages",
     response_model=Turn,
-    responses={200: {"content": {STREAM: {"schema": {"type": "string"}}}}},
+    responses={
+        **_LIMIT_RESPONSE,
+        200: {"content": {STREAM: {"schema": {"type": "string"}}}},
+    },
 )
 async def post_message(
     request: Request,
@@ -871,6 +935,9 @@ async def post_message(
         if "projects" not in profile.actions or not name:
             raise HTTPException(422, "Unknown project")
         query = f"Project: {name}\n{query}"
+    _admit_generation(
+        request, user_code, question.text if isinstance(question, Question) else None
+    )
     request_id = getattr(request.state, "request_id", None) or str(uuid4())
     response.headers["X-Request-ID"] = request_id
     response.headers["Vary"] = "Accept"

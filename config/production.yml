@@ -15,9 +15,3 @@ rate_limit:
 
 llm:
   timeout: 30
-
-invite_codes:
-  PROD2024:
-    company: "Production User"
-    recruiter: "Recruiter"
-    active: true
