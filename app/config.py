@@ -73,8 +73,8 @@ class RateLimitConfig(BaseModel):
     """Configuration for rate limiting API requests."""
 
     enabled: bool = True
-    requests_per_minute: int = 20
-    burst_limit: int = 5
+    requests_per_minute: int = Field(default=20, gt=0)
+    burst_limit: int = Field(default=5, gt=0)
     rate_limit_ms: int = 3000
 
 
