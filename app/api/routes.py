@@ -1,6 +1,8 @@
+import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from functools import partial
 from typing import Annotated, Any
 from uuid import uuid4
@@ -39,6 +41,7 @@ from app.modules.job_matching import (
     process_job_description,
 )
 from app.modules.messages import Question, ReviewStatus, Summary, Turn
+from app.modules.progress import Stage, Status, report, reporter
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
 from app.monitoring.chat import ChatObservation, http_outcome
@@ -362,6 +365,8 @@ async def _generate(
             conversation.store.streams[conversation.id, request_id] = cancel
         if isinstance(question, Summary):
             with generation.running():
+                report("retrieval", "skipped")
+                report("summary", "active")
                 summary_data = await _inference(
                     request,
                     get_auto_summary,
@@ -387,7 +392,10 @@ async def _generate(
                     text=content,
                     sources=[],
                 )
+                report("summary", "completed")
+                report("history", "active")
                 generation.commit(conversation, query, turn)
+                report("history", "completed")
                 if observation is not None:
                     observation.outcome = "completed"
                     observation.summary = True
@@ -734,6 +742,58 @@ async def stop_stream(
         cancel()
 
 
+async def stage_events(
+    answer: Callable[[], Awaitable[Turn]],
+) -> AsyncGenerator[str | Turn]:
+    # Keep draining while the inference thread runs. A slow reader must never
+    # hold the conversation lock or block a worker publishing a transition.
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[Stage, Status] | None] = asyncio.Queue()
+
+    def publish(stage: Stage, status: Status) -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(queue.put_nowait, (stage, status))
+
+    async def produce() -> Turn:
+        token = reporter.set(publish)
+        try:
+            return await answer()
+        finally:
+            reporter.reset(token)
+            loop.call_soon(queue.put_nowait, None)
+
+    def event(stage: Stage, status: Status) -> str:
+        return (
+            json.dumps({"event": "progress", "stage": stage, "status": status}) + "\n"
+        )
+
+    task = asyncio.create_task(produce())
+    active: Stage = "request"
+    try:
+        while change := await queue.get():
+            stage, status = change
+            if status == "active":
+                active = stage
+            elif status == "completed":
+                active = "request"
+            yield event(stage, status)
+        try:
+            turn = await task
+        except HTTPException as error:
+            aborted = (error.headers or {}).get("X-Conversation-Status") == "aborted"
+            outcome: Status = "cancelled" if aborted else "failed"
+            if active != "request":
+                yield event(active, outcome)
+            yield event("request", outcome)
+            raise
+        yield event("request", "completed")
+        yield turn
+    finally:
+        task.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(task, return_exceptions=True)
+
+
 class MessageStream(StreamingResponse):
     """Observe disconnects even on ASGI 2.4 while no body is being written."""
 
@@ -853,18 +913,37 @@ async def post_message(
         conversations.streams[key] = stop_before_admission
         try:
             yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
-            yield '{"event":"progress"}\n'
+            stages = request.headers.get("X-ChatCV-Progress") == "stages"
+            if stages:
+                yield '{"event":"progress","stage":"request","status":"active"}\n'
+            else:
+                yield '{"event":"progress"}\n'
         finally:
             conversations.streams.pop(key, None)
-        try:
+
+        async def run_answer() -> Turn:
             with anyio.CancelScope() as scope:
                 request.state.cancel_stream = scope.cancel
                 if not stopped:
                     turn = await answer()
             if stopped or scope.cancel_called:
+                raise HTTPException(409, headers={"X-Conversation-Status": "aborted"})
+            return turn
+
+        try:
+            if stages:
+                async with aclosing(stage_events(run_answer)) as frames:
+                    async for frame in frames:
+                        if isinstance(frame, Turn):
+                            turn = frame
+                        else:
+                            yield frame
+            else:
+                turn = await run_answer()
+        except HTTPException as error:
+            if (error.headers or {}).get("X-Conversation-Status") == "aborted":
                 yield '{"event":"error","status":409,"code":"aborted"}\n'
                 return
-        except HTTPException as error:
             status = (error.headers or {}).get("X-Conversation-Status")
             observation = getattr(request.state, "chat_observation", None)
             if observation is not None and observation.outcome is None:

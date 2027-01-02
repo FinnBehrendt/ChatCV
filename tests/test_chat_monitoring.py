@@ -1321,12 +1321,17 @@ def test_rejected_summary_never_reaches_transport_or_history(
     assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
 
 
-def test_stop_during_progress_write_prevents_inference(client, pilot, monkeypatch):
+@pytest.mark.parametrize("stages", [False, True])
+def test_stop_during_progress_write_prevents_inference(
+    client, pilot, monkeypatch, stages
+):
     pilot.settings.candidate.profile.actions = ["chat", "summary"]
     identifier = client.post(CHATS).json()["id"]
     request = client.build_request(
         "POST", MESSAGES, headers=STREAM, json=question(identifier)
     )
+    if stages:
+        request.headers["X-ChatCV-Progress"] = "stages"
     called = Event()
 
     def model(*args, **kwargs):
@@ -1340,10 +1345,102 @@ def test_stop_during_progress_write_prevents_inference(client, pilot, monkeypatc
         if message.get("body"):
             frame = json.loads(message["body"])
             frames.append(frame)
-            if frame["event"] == "progress":
+            if len(frames) == 2:
                 path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
                 assert client.delete(path).status_code == 204
 
     asyncio.run(stream_asgi(request, asyncio.Event().wait, send))
     assert not called.is_set()
+    if stages:
+        assert frames[-2] == {
+            "event": "progress",
+            "stage": "request",
+            "status": "cancelled",
+        }
     assert frames[-1]["code"] == "aborted"
+
+
+def test_panel_reports_only_work_performed_by_this_request(client, pilot, monkeypatch):
+    from unittest.mock import Mock
+
+    pipeline = pilot.pipeline
+    monkeypatch.setattr(
+        pipeline,
+        "config",
+        pilot.settings.model_copy(
+            update={"chat_system_prompt": "Help {candidate_name}. {{context}}"}
+        ),
+    )
+    monkeypatch.setattr(pipeline, "qa_chain", None)
+    store = Mock()
+    store.as_retriever.return_value = Mock(search_kwargs={})
+    monkeypatch.setattr(pipeline.vectorstore_manager, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(pipeline.model_provider, "get_language_model", lambda: None)
+    monkeypatch.setattr(
+        rag_pipeline,
+        "create_history_aware_retriever",
+        lambda **kwargs: RunnableLambda(lambda payload: DOCUMENTS),
+    )
+    monkeypatch.setattr(
+        rag_pipeline,
+        "create_stuff_documents_chain",
+        lambda *args: RunnableLambda(lambda payload: ANSWER),
+    )
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    response = client.post(
+        MESSAGES,
+        json=question(identifier),
+        headers={**STREAM, "X-ChatCV-Progress": "stages"},
+    )
+    frames = [json.loads(line) for line in response.iter_lines()]
+    assert frames[1:-2] == [
+        {"event": "progress", "stage": stage, "status": status}
+        for stage, status in [
+            ("request", "active"),
+            ("retrieval", "active"),
+            ("retrieval", "completed"),
+            ("answer", "active"),
+            ("answer", "completed"),
+            ("history", "active"),
+            ("history", "completed"),
+            ("request", "completed"),
+        ]
+    ]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_panel_summary_skips_search_and_reports_outcome(
+    client, pilot, monkeypatch, fail
+):
+    pilot.settings.candidate.profile.actions = ["chat", "summary"]
+    monkeypatch.setattr(
+        routes,
+        "get_auto_summary",
+        lambda *args, **kwargs: (
+            {"error": "private"} if fail else {"summary_md": ANSWER}
+        ),
+    )
+    response = client.post(
+        MESSAGES,
+        json={
+            "conversation_id": client.post(CHATS).json()["id"],
+            "client_message_id": "sample",
+            "action": "summary",
+            "style": "bullet",
+        },
+        headers={**STREAM, "X-ChatCV-Progress": "stages"},
+    )
+    stages = [
+        (frame["stage"], frame["status"])
+        for frame in map(json.loads, response.iter_lines())
+        if frame["event"] == "progress"
+    ]
+    assert stages == [
+        ("request", "active"),
+        ("retrieval", "skipped"),
+        ("summary", "active"),
+        ("summary", "failed" if fail else "completed"),
+        *([] if fail else [("history", "active"), ("history", "completed")]),
+        ("request", "failed" if fail else "completed"),
+    ]

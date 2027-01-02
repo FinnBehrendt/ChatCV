@@ -21,6 +21,7 @@ from app.modules.conversations import Conversation, ConversationReset, Generatio
 from app.modules.guardrails import QueryRejected, QueryValidator
 from app.modules.messages import Question, Turn, public_sources
 from app.modules.model_provider import ModelProvider
+from app.modules.progress import report
 from app.modules.vectorstore_provider import DocumentHandler, VectorStoreManager
 from app.utils.logging_config import rag_logger
 
@@ -158,9 +159,14 @@ class ChatRAGPipeline:
                 language_model, response_prompt
             )
 
+            def start_answer(documents: list[Any]) -> list[Any]:
+                report("retrieval", "completed")
+                report("answer", "active")
+                return documents
+
             # Create complete retrieval chain
             base_qa_chain = create_retrieval_chain(
-                history_aware_retriever, document_chain
+                history_aware_retriever | RunnableLambda(start_answer), document_chain
             )
 
             # Add input and output validation
@@ -168,6 +174,7 @@ class ChatRAGPipeline:
                 # Operator-supplied project names must not trip visitor input rules.
                 visitor_text = payload.get("visitor_text", payload["input"])
                 self.query_validator.validate_query_input(visitor_text)
+                report("retrieval", "active")
                 return payload
 
             input_validator = RunnableLambda(validate_input)
@@ -239,6 +246,7 @@ class ChatRAGPipeline:
                 }
             )
 
+            report("answer", "completed")
             if conversation is not None:
                 sources = public_sources(result.get("context", []))
                 if question and not sources:
@@ -258,7 +266,9 @@ class ChatRAGPipeline:
                 if reservation is None:
                     conversation.append_turn(query, turn, revision=revision)
                 else:
+                    report("history", "active")
                     reservation.commit(conversation, query, turn)
+                    report("history", "completed")
 
             rag_logger.info("Chat completion processed successfully")
             return {
