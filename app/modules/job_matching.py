@@ -117,6 +117,8 @@ class JobMatchingAnalyzer:
             )
 
         try:
+            self.validator.validate_job_text(job_description.page_content)
+
             # Retrieve relevant candidate information
             vectorstore = self.vectorstore_manager.get_vectorstore()
             retrieval_k = config.vectorstore.retrieval_k
@@ -131,11 +133,6 @@ class JobMatchingAnalyzer:
                 page_content=f"JOB DESCRIPTION:\n{job_description.page_content}",
                 metadata={"source": "job_description", "type": "job_requirements"},
             )
-
-            # Validate job description content
-            job_matching_logger.info("Validating job description content")
-            self.validator.validate_job_text(job_doc.page_content)
-            job_matching_logger.info("Job description validation completed")
 
             # Combine all documents for context
             all_docs = [job_doc] + relevant_docs

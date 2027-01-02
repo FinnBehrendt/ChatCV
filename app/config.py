@@ -185,6 +185,7 @@ class AppConfig(BaseSettings):
 
     environment: str = Field(default="development")
     debug: bool = False
+    job_matching_enabled: bool = True
     conversation_retention_hours: int = Field(default=24, gt=0)
     review_mode: Literal["stats", "questions", "full"] = "stats"
     conversation_db: str = ""

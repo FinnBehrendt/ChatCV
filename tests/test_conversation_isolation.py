@@ -270,6 +270,8 @@ def visitors(
         chat_system_prompt="Answer about {candidate_name}. Context: {{context}}",
         summary_prompt_template="Summarize candidate documents for {candidate_name}: {{context}}",
     )
+    # History/capacity tests intentionally generate many turns in one burst.
+    settings.rate_limit.burst_limit = 200
     settings.candidate.name = "Example Candidate"
     monkeypatch.setattr(rag_pipeline, "config", settings)
     monkeypatch.setattr(summary_pipeline, "config", settings)

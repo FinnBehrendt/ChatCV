@@ -86,6 +86,9 @@ def pilot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pilot:
         LANGSMITH_API_KEY="sentinel-langsmith-key",
         chat_fallback_response="The synthetic model is unavailable.",
     )
+    # Saturation tests exercise the exporter, not the HTTP quota.
+    settings.rate_limit.burst_limit = 200
+    monkeypatch.setattr(main.app.state, "generation_limiter", None, raising=False)
     settings.llm.model = "synthetic-chat"
     settings.embedding.model = "synthetic-embed"
     settings.data.analytics_log_path = str(tmp_path / "analytics.log")
