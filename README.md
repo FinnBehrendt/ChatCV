@@ -142,6 +142,9 @@ the chat requires an invite.
   Disabled details return null. These texts and the bio support Markdown
   paragraphs, emphasis, inline code, bullet lists and HTTPS links.
   Raw HTML and embedded images are disabled. Keep all copy public.
+- Set `candidate.profile.architecture_panel: true` to show the collapsed
+  “How it works” section in V2 (enabled in the base example, off in studio).
+  Its examples work without chat or MLflow. Opening it makes no API calls.
 - Enable `skills` to show the curated profile topics as a local skill card.
 - Enable `summary` alongside `chat` to offer a confirmed professional summary.
   The preview sends `action: summary` with `style: bullet` to the message API.
@@ -574,11 +577,25 @@ Give specific people access with custom invite codes.
 - LangChain connecting the dots
 - Guardrails to keep things professional and save
 
-**The Flow:**
-1. Your resume gets chopped up and embedded into a vector database
-2. When someone asks a question, we find the most relevant parts
-3. The LLM writes a natural response using that context (and chat history)
-4. Safety filters make sure everything stays professional
+**Three paths in the preview**
+
+- Skills reads public topics in the browser. It saves no turn and runs no model.
+- A question uses recent history to search Chroma for relevant passages.
+  The assistant validates the answer and stores the turn with public sources.
+- After confirmation, Summary reads the candidate documents directly and
+  stores the validated result. It skips Chroma and leaves the draft in place.
+
+The index serves retrieval. Conversation history stores turns for follow-ups.
+[Optional monitoring](docs/live-monitoring.md) can sample eligible requests.
+[Evaluation](docs/evaluation.md) assesses quality separately from serving.
+
+The panel opts into `X-ChatCV-Progress: stages` on the existing NDJSON
+message request. Each progress frame carries only an event name, stage
+(`request`, `retrieval`, `answer`, `summary`, `history`) and status
+(`active`, `completed`, `skipped`, `failed`, `cancelled`). The display lasts
+until another submission, conversation switch, reset or reload. If a stream
+provides no stages or ends without a reported outcome, examples remain
+available. No monitoring service, judge or extra inference runs for the panel.
 
 By default, conversations and logins live in memory and disappear at restart.
 To retain full questions, summaries, answers and public sources across restarts,
