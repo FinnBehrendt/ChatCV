@@ -26,3 +26,21 @@ test("rejects incomplete or out-of-order turns", async () => {
     await expect(consumeTurn(response(events), () => {})).rejects.toThrow();
   }
 });
+
+test("only forwards allowlisted stage data from this stream", async () => {
+  const updates: unknown[] = [];
+  await consumeTurn(response([
+    start,
+    { ...progress, stage: "request", status: "active", detail: "private" },
+    { ...progress, stage: "retrieval", status: "skipped" },
+    { ...progress, stage: "endpoint", status: "active" },
+    { ...progress, stage: "summary", status: "secret" },
+    { ...progress, stage: ["answer"], status: "active" },
+    { ...progress, stage: "history", status: "completed", request_id: "old" },
+    content, { event: "complete" },
+  ]), () => {}, change => updates.push(change));
+  expect(updates).toEqual([
+    { stage: "request", status: "active" },
+    { stage: "retrieval", status: "skipped" },
+  ]);
+});

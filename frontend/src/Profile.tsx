@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import type { components } from "./api";
+import { Architecture } from "./Architecture";
 import { History } from "./History";
 import { useChat } from "./useChat";
 import { Transcript } from "./Transcript";
@@ -60,7 +61,8 @@ export function Profile({ profile }: { profile: Data }) {
     send,
     share, sharing, history, start, switchChat, clear,
     notice,
-  } = useChat(enabled);
+    stages,
+  } = useChat(enabled, profile.architecture_panel);
   const canSummarize = enabled && profile.actions.includes("summary") &&
     (access === "member" || access === "guest");
   const initials = profile.name
@@ -289,6 +291,7 @@ export function Profile({ profile }: { profile: Data }) {
               </button>
             ))}
         </div>
+        {profile.architecture_panel && <Architecture stages={stages} />}
       </main>
       <footer className="flex justify-between gap-3">
         <span>ChatCV · Profile preview</span>

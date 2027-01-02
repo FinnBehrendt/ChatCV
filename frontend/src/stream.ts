@@ -7,8 +7,16 @@ export class RequestError extends Error {
   }
 }
 
+const stages = ["request", "retrieval", "answer", "summary", "history"] as const;
+const statuses = ["active", "completed", "skipped", "failed", "cancelled"] as const;
+export type Change = { stage: typeof stages[number]; status: typeof statuses[number] };
+
 // A complete frame triggers the existing authoritative transcript reload.
-export async function consumeTurn(response: Response, progress: (id: string) => void) {
+export async function consumeTurn(
+  response: Response,
+  progress: (id: string) => void,
+  report?: (change: Change) => void,
+) {
   if (!response.body) throw new Error("Missing stream");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let requestId = "";
@@ -28,16 +36,23 @@ export async function consumeTurn(response: Response, progress: (id: string) => 
         if (frame.event === "error") {
           throw new RequestError(frame.code ?? String(frame.status), frame.detail);
         }
-        if (frame.event === "progress" && phase === "content") continue;
+        if (frame.event === "progress" && (phase === "progress" || phase === "content")) {
+          if (phase === "progress") progress(requestId);
+          phase = "content";
+          if (
+            stages.includes(frame.stage) &&
+            statuses.includes(frame.status) &&
+            (frame.request_id === undefined || frame.request_id === requestId)
+          ) {
+            report?.({ stage: frame.stage, status: frame.status });
+          }
+          continue;
+        }
         if (frame.event !== phase) throw new Error("Invalid stream");
         switch (phase) {
           case "start":
             requestId = frame.request_id;
             phase = "progress";
-            break;
-          case "progress":
-            progress(requestId);
-            phase = "content";
             break;
           case "content": phase = "complete"; break;
           case "complete": phase = "finished"; break;

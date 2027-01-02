@@ -413,6 +413,11 @@ export interface components {
         /** PublicProfile */
         PublicProfile: {
             /**
+             * Architecture Panel
+             * @default false
+             */
+            architecture_panel: boolean;
+            /**
              * Role
              * @default
              */
