@@ -357,7 +357,8 @@ async def _generate(
         if getattr(request.state, "streaming", False) and request_id:
 
             def cancel() -> None:
-                generation.finish()
+                if not generation.finish():
+                    return
                 if observation is not None:
                     observation.outcome = "aborted"
                 request.state.cancel_stream()
@@ -440,13 +441,13 @@ async def _generate(
             status_code=409, detail="Conversation was reset; answer discarded."
         ) from error
     finally:
-        if generation is not None:
-            if getattr(request.state, "streaming", False):
-                if request_id:
-                    conversation.store.streams.pop((conversation.id, request_id), None)
+        if getattr(request.state, "streaming", False):
+            if request_id:
+                conversation.store.streams.pop((conversation.id, request_id), None)
+            if generation is not None:
                 generation.finish()
-            else:
-                generation.cancel_if_not_started()
+        elif generation is not None:
+            generation.cancel_if_not_started()
 
     response_time = time.time() - start_time
 
@@ -910,17 +911,6 @@ async def post_message(
             if observation is not None:
                 observation.outcome = "aborted"
 
-        conversations.streams[key] = stop_before_admission
-        try:
-            yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
-            stages = request.headers.get("X-ChatCV-Progress") == "stages"
-            if stages:
-                yield '{"event":"progress","stage":"request","status":"active"}\n'
-            else:
-                yield '{"event":"progress"}\n'
-        finally:
-            conversations.streams.pop(key, None)
-
         async def run_answer() -> Turn:
             with anyio.CancelScope() as scope:
                 request.state.cancel_stream = scope.cancel
@@ -930,7 +920,17 @@ async def post_message(
                 raise HTTPException(409, headers={"X-Conversation-Status": "aborted"})
             return turn
 
+        conversations.streams[key] = stop_before_admission
         try:
+            yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
+            stages = request.headers.get("X-ChatCV-Progress") == "stages"
+            if stages:
+                yield '{"event":"progress","stage":"request","status":"active"}\n'
+            else:
+                yield '{"event":"progress"}\n'
+
+            # The stage producer starts on a later loop iteration. Keep the
+            # early stop handler installed until _generate takes ownership.
             if stages:
                 async with aclosing(stage_events(run_answer)) as frames:
                     async for frame in frames:
@@ -959,6 +959,9 @@ async def post_message(
                 }
             ) + "\n"
             return
+        finally:
+            # Also clean up if the stream closes before admission.
+            conversations.streams.pop(key, None)
         yield json.dumps(
             {"event": "content", "turn": turn.model_dump(mode="json")}
         ) + "\n"
