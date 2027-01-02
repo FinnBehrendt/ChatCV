@@ -20,6 +20,7 @@ export async function consumeTurn(
   if (!response.body) throw new Error("Missing stream");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let requestId = "";
+  let progressStarted = false;
   let pending = "";
   let phase = "start";
   try {
@@ -36,9 +37,12 @@ export async function consumeTurn(
         if (frame.event === "error") {
           throw new RequestError(frame.code ?? String(frame.status), frame.detail);
         }
-        if (frame.event === "progress" && (phase === "progress" || phase === "content")) {
-          if (phase === "progress") progress(requestId);
-          phase = "content";
+        // Progress is optional and can repeat only between start and content.
+        if (frame.event === "progress" && phase === "content") {
+          if (!progressStarted) {
+            progressStarted = true;
+            progress(requestId);
+          }
           if (
             stages.includes(frame.stage) &&
             statuses.includes(frame.status) &&
@@ -52,7 +56,7 @@ export async function consumeTurn(
         switch (phase) {
           case "start":
             requestId = frame.request_id;
-            phase = "progress";
+            phase = "content";
             break;
           case "content": phase = "complete"; break;
           case "complete": phase = "finished"; break;

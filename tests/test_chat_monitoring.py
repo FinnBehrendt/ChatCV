@@ -1469,9 +1469,8 @@ def test_panel_reports_only_work_performed_by_this_request(client, pilot, monkey
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_panel_summary_skips_search_and_reports_outcome(
-    client, pilot, monkeypatch, fail
-):
+@pytest.mark.parametrize("detailed", [False, True])
+def test_summary_progress_protocol(client, pilot, monkeypatch, fail, detailed):
     pilot.settings.candidate.profile.actions = ["chat", "summary"]
     monkeypatch.setattr(
         routes,
@@ -1488,13 +1487,15 @@ def test_panel_summary_skips_search_and_reports_outcome(
             "action": "summary",
             "style": "bullet",
         },
-        headers={**STREAM, "X-ChatCV-Progress": "stages"},
+        headers={**STREAM, "X-ChatCV-Progress": "stages"} if detailed else STREAM,
     )
-    stages = [
-        (frame["stage"], frame["status"])
-        for frame in map(json.loads, response.iter_lines())
-        if frame["event"] == "progress"
-    ]
+    frames = [json.loads(line) for line in response.iter_lines()]
+    assert frames[-1]["event"] == ("error" if fail else "complete")
+    progress = [frame for frame in frames if frame["event"] == "progress"]
+    if not detailed:
+        assert progress == [{"event": "progress"}]
+        return
+    stages = [(frame["stage"], frame["status"]) for frame in progress]
     assert stages == [
         ("request", "active"),
         ("retrieval", "skipped"),

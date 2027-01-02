@@ -277,7 +277,7 @@ contain several lines. Each line is a JSON object with an `event` field.
 | Event | Meaning |
 | --- | --- |
 | `start` | `request_id` matches the response header. |
-| `progress` | The server is preparing the answer. No model text or percentage is available. |
+| `progress` | Optional status update before `content`. Contains no model text or percentage. |
 | `content` | `turn` is the complete public JSON turn, including sources, after validation and storage. |
 | `complete` | Success. V2 reloads the transcript and review state. |
 | `error` | Terminal failure with `status`, optional conversation `code` and a visitor-facing `detail` for rejected input. |
@@ -285,8 +285,15 @@ contain several lines. Each line is a JSON object with an `event` field.
 Before the stream opens, HTTP errors keep their usual status. After the
 200 headers, check the terminal event. Treat a missing terminal event as
 uncertain and reuse the same client message ID on retry. Only a complete
-turn consumes the ID. The current question and summary pipelines require
-the whole result. Both send one progress notification and no token fragments.
+turn consumes the ID. For questions and summaries, the server validates
+the whole result before sending it. It never streams token fragments.
+
+By default, the server sends one `{"event":"progress"}` notification.
+With `X-ChatCV-Progress: stages`, it sends multiple [stage updates](#how-it-works)
+on the same stream. Clients should accept zero or more progress events
+between `start` and `content`. A successful stream still requires both
+`content` and `complete`.
+
 The server awaits each write and holds at most one answer per stream.
 A buffering proxy can delay feedback or disconnect detection.
 

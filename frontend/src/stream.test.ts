@@ -21,8 +21,26 @@ test("decodes split UTF-8 and waits for completion before restoring the chat", a
   expect(ids).toEqual(["one"]);
 });
 
+test("accepts a complete turn without progress or invented updates", async () => {
+  const updates: unknown[] = [];
+  await consumeTurn(
+    response([start, content, { event: "complete" }]),
+    id => updates.push(id),
+    change => updates.push(change),
+  );
+  expect(updates).toEqual([]);
+});
+
 test("rejects incomplete or out-of-order turns", async () => {
-  for (const events of [[start, progress, content], [start, { event: "complete" }]]) {
+  const complete = { event: "complete" };
+  for (const events of [
+    [start, progress, content],
+    [start, complete],
+    [start, content],
+    [content, complete],
+    [start, content, progress, complete],
+    [start, content, content, complete],
+  ]) {
     await expect(consumeTurn(response(events), () => {})).rejects.toThrow();
   }
 });
