@@ -569,7 +569,9 @@ Use `INVITE_CODES={}` for **intentional anonymous access**. The production
 profile no longer ships an active invite. With the shipped production YAML,
 omitting this setting now stops startup. Development without configured
 invites remains anonymous. Invalid JSON, empty code names and missing or
-non-boolean active flags fail startup. Use a single source for the code list.
+non-boolean active flags fail startup. The process environment replaces
+the entire list from `.env`, which takes precedence over profile and base
+YAML. Lists never merge. Fix any malformed `.env` declarations before startup.
 Check `GET /auth/status` in a fresh browser after changing access.
 
 ### Shared generation budget
