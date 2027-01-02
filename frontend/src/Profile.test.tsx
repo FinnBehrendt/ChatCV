@@ -5,6 +5,25 @@ import { Profile } from "./Profile";
 
 afterEach(cleanup);
 
+test("the optional architecture examples leave the draft alone", () => {
+  const view = render(<Profile profile={sample} />);
+  expect(screen.queryByText("How it works")).toBeNull();
+  view.rerender(<Profile profile={{ ...sample, architecture_panel: true }} />);
+  const field = screen.getByRole("textbox") as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "draft" } });
+  const toggle = screen.getByText("How it works");
+  expect(toggle.closest("details")?.open).toBe(false);
+  fireEvent.click(toggle);
+  const flows = screen.getByRole("combobox", { name: "Illustrative example" });
+  screen.getByText(/Search Chroma/);
+  fireEvent.change(flows, { target: { value: "skills" } });
+  screen.getByText(/without inference/);
+  fireEvent.change(flows, { target: { value: "summary" } });
+  screen.getByText(/Confirm/);
+  fireEvent.click(toggle);
+  expect(field.value).toBe("draft");
+});
+
 test("the theme switch overrides the default appearance", () => {
   render(<Profile profile={sample} />);
   const toggle = screen.getByRole("button", { name: "Dark mode" });
@@ -39,6 +58,7 @@ test("Markdown permits HTTPS links but no embeds, HTML or unsafe destinations", 
 });
 
 const sample: components["schemas"]["PublicProfile"] = {
+  architecture_panel: false,
   name: "Lake Example",
   role: "Cartographer",
   bio: "I map **rivers**.",

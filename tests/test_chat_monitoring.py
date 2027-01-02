@@ -1321,12 +1321,19 @@ def test_rejected_summary_never_reaches_transport_or_history(
     assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
 
 
-def test_stop_during_progress_write_prevents_inference(client, pilot, monkeypatch):
+@pytest.mark.parametrize(
+    "stages, queued", [(False, False), (True, False), (True, True)]
+)
+def test_stop_before_admission_prevents_inference(
+    client, pilot, monkeypatch, stages, queued
+):
     pilot.settings.candidate.profile.actions = ["chat", "summary"]
     identifier = client.post(CHATS).json()["id"]
     request = client.build_request(
         "POST", MESSAGES, headers=STREAM, json=question(identifier)
     )
+    if stages:
+        request.headers["X-ChatCV-Progress"] = "stages"
     called = Event()
 
     def model(*args, **kwargs):
@@ -1335,15 +1342,165 @@ def test_stop_during_progress_write_prevents_inference(client, pilot, monkeypatc
 
     monkeypatch.setattr(routes, "get_chat_completion", model)
     frames = []
+    stops = []
+
+    def stop():
+        path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
+        stops.append(client.delete(path).status_code)
 
     async def send(message):
         if message.get("body"):
-            frame = json.loads(message["body"])
-            frames.append(frame)
-            if frame["event"] == "progress":
-                path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
-                assert client.delete(path).status_code == 204
+            frames.append(json.loads(message["body"]))
+            if len(frames) == 2:
+                if queued:
+                    # Run after the write returns, before the producer task starts.
+                    asyncio.get_running_loop().call_soon(stop)
+                else:
+                    stop()
 
     asyncio.run(stream_asgi(request, asyncio.Event().wait, send))
+    assert stops == [204]
     assert not called.is_set()
+    assert not main.app.state.conversations.streams
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == []
+    (report,) = pilot.receiver.reports
+    assert report.outcome == "aborted" and not report.selected
+    if stages:
+        assert frames[-2] == {
+            "event": "progress",
+            "stage": "request",
+            "status": "cancelled",
+        }
     assert frames[-1]["code"] == "aborted"
+
+
+def test_stop_after_commit_preserves_result_and_monitoring(client, pilot, monkeypatch):
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    request = client.build_request(
+        "POST",
+        MESSAGES,
+        headers={**STREAM, "X-ChatCV-Progress": "stages"},
+        json=question(identifier),
+    )
+    release = Event()
+    publish = rag_pipeline.report
+
+    def pause_after_commit(stage, status):
+        publish(stage, status)
+        if (stage, status) == ("history", "completed"):
+            assert release.wait(5)
+
+    monkeypatch.setattr(rag_pipeline, "report", pause_after_commit)
+    frames = []
+
+    async def send(message):
+        if not message.get("body"):
+            return
+        frame = json.loads(message["body"])
+        frames.append(frame)
+        if (frame.get("stage"), frame.get("status")) == ("history", "completed"):
+            try:
+                path = f"{CHATS}/{identifier}/streams/{frames[0]['request_id']}"
+                assert client.delete(path).status_code == 204
+            finally:
+                release.set()
+
+    asyncio.run(stream_asgi(request, asyncio.Event().wait, send))
+    assert release.is_set()
+    assert frames[-3] == {
+        "event": "progress",
+        "stage": "request",
+        "status": "completed",
+    }
+    assert frames[-1]["event"] == "complete"
+    assert client.get(f"{CHATS}/{identifier}").json()["turns"] == [frames[-2]["turn"]]
+    (report,) = pilot.receiver.reports
+    assert report.outcome == "completed" and report.selected
+
+
+def test_panel_reports_only_work_performed_by_this_request(client, pilot, monkeypatch):
+    from unittest.mock import Mock
+
+    pipeline = pilot.pipeline
+    monkeypatch.setattr(
+        pipeline,
+        "config",
+        pilot.settings.model_copy(
+            update={"chat_system_prompt": "Help {candidate_name}. {{context}}"}
+        ),
+    )
+    monkeypatch.setattr(pipeline, "qa_chain", None)
+    store = Mock()
+    store.as_retriever.return_value = Mock(search_kwargs={})
+    monkeypatch.setattr(pipeline.vectorstore_manager, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(pipeline.model_provider, "get_language_model", lambda: None)
+    monkeypatch.setattr(
+        rag_pipeline,
+        "create_history_aware_retriever",
+        lambda **kwargs: RunnableLambda(lambda payload: DOCUMENTS),
+    )
+    monkeypatch.setattr(
+        rag_pipeline,
+        "create_stuff_documents_chain",
+        lambda *args: RunnableLambda(lambda payload: ANSWER),
+    )
+    pilot.settings.candidate.profile.actions = ["chat"]
+    identifier = client.post(CHATS).json()["id"]
+    response = client.post(
+        MESSAGES,
+        json=question(identifier),
+        headers={**STREAM, "X-ChatCV-Progress": "stages"},
+    )
+    frames = [json.loads(line) for line in response.iter_lines()]
+    assert frames[1:-2] == [
+        {"event": "progress", "stage": stage, "status": status}
+        for stage, status in [
+            ("request", "active"),
+            ("retrieval", "active"),
+            ("retrieval", "completed"),
+            ("answer", "active"),
+            ("answer", "completed"),
+            ("history", "active"),
+            ("history", "completed"),
+            ("request", "completed"),
+        ]
+    ]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("detailed", [False, True])
+def test_summary_progress_protocol(client, pilot, monkeypatch, fail, detailed):
+    pilot.settings.candidate.profile.actions = ["chat", "summary"]
+    monkeypatch.setattr(
+        routes,
+        "get_auto_summary",
+        lambda *args, **kwargs: (
+            {"error": "private"} if fail else {"summary_md": ANSWER}
+        ),
+    )
+    response = client.post(
+        MESSAGES,
+        json={
+            "conversation_id": client.post(CHATS).json()["id"],
+            "client_message_id": "sample",
+            "action": "summary",
+            "style": "bullet",
+        },
+        headers={**STREAM, "X-ChatCV-Progress": "stages"} if detailed else STREAM,
+    )
+    frames = [json.loads(line) for line in response.iter_lines()]
+    assert frames[-1]["event"] == ("error" if fail else "complete")
+    progress = [frame for frame in frames if frame["event"] == "progress"]
+    if not detailed:
+        assert progress == [{"event": "progress"}]
+        return
+    stages = [(frame["stage"], frame["status"]) for frame in progress]
+    assert stages == [
+        ("request", "active"),
+        ("retrieval", "skipped"),
+        ("summary", "active"),
+        ("summary", "failed" if fail else "completed"),
+        *([] if fail else [("history", "active"), ("history", "completed")]),
+        ("request", "failed" if fail else "completed"),
+    ]

@@ -55,6 +55,7 @@ class Generation:
         self._lock = threading.Lock()
         self._started = False
         self._finished = False
+        self._committed = False
 
     @contextmanager
     def running(self) -> Iterator[int]:
@@ -69,18 +70,21 @@ class Generation:
         finally:
             self.finish()
 
-    def finish(self) -> None:
-        """A disconnected stream can revoke a worker's right to commit."""
+    def finish(self) -> bool:
+        """Release once and report whether this call revoked a pending commit."""
         with self._lock:
-            if not self._finished:
-                self._finished = True
-                self._release()
+            if self._finished:
+                return False
+            self._finished = True
+            self._release()
+            return not self._committed
 
     def commit(self, conversation: "Conversation", query: str, turn: Turn) -> None:
         with self._lock:
-            if self._finished:
+            if self._finished or self._committed:
                 raise ConversationReset
             conversation.append_turn(query, turn, revision=self._revision)
+            self._committed = True
 
     def cancel_if_not_started(self) -> None:
         """Cancelled scheduling must not release a still-running inference."""

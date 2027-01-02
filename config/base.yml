@@ -55,6 +55,7 @@ data:
 
 candidate:
   profile:
+    architecture_panel: false
     role: Data engineer
     bio: I build **data pipelines** that help transit teams track delays and plan more reliable routes.
     topics: [Python, SQL, Airflow, dbt]

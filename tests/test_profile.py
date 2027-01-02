@@ -44,6 +44,7 @@ def test_public_profile_only_exposes_approved_fields(monkeypatch: pytest.MonkeyP
     response = TestClient(main.app).get("/api/v1/profile")
     assert response.status_code == 200
     assert response.json() == {
+        "architecture_panel": False,
         "name": "John Doe",
         "role": "Data engineer",
         "bio": "I build **data pipelines** that help transit teams track delays and plan more reliable routes.",
@@ -62,6 +63,7 @@ def test_switch_profile_hides_disabled_content(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ENVIRONMENT", "studio")
     monkeypatch.setattr(main, "config", load_config())
     profile = TestClient(main.app).get("/api/v1/profile").json()
+    assert profile["architecture_panel"] is False
     assert profile["name"] == "Robin Example"
     assert profile["actions"] == ["overview"]
     assert profile["projects"] is None

@@ -134,6 +134,7 @@ ProjectId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$
 
 
 class Profile(BaseModel):
+    architecture_panel: bool = False
     model_config = ConfigDict(extra="forbid")
     role: str = ""
     bio: str = ""

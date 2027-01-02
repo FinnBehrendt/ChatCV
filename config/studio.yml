@@ -4,6 +4,7 @@ candidate:
   linkedin: https://example.org/network
   github: https://example.org/code
   profile:
+    architecture_panel: false
     role: Product designer
     bio: |
       I design accessible **maps** for people exploring new cities.

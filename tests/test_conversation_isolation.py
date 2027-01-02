@@ -2247,8 +2247,11 @@ def test_v2_fresh_tabs_share_busy_and_reset(browser_page, model_server):
 def test_v2_expiry_notifies_tabs_and_failed_attempts_stay_editable(
     browser_page, clock, model_server
 ):
+    main.config.candidate.profile.architecture_panel = True
     page = browser_page
     page.goto(page.url + "v2")
+    page.locator("summary").filter(has_text="How it works").click()
+    report = page.get_by_role("region", name="Your request")
     other = page.context.new_page()
     other.goto(page.url)
     field = page.get_by_role("textbox")
@@ -2262,16 +2265,21 @@ def test_v2_expiry_notifies_tabs_and_failed_attempts_stay_editable(
         expect(tab.get_by_role("alert")).to_contain_text("expired")
         expect(tab.get_by_text("Topics: ALPHA")).to_have_count(0)
     expect(field).to_have_value("Discuss BETA")
+    expect(report).to_have_count(0)
     assert model_server.answer_requests == 1
     model_server.fail_answers = True
     field.press("Enter")
     expect(page.get_by_role("alert")).to_contain_text("Could not answer")
     expect(field).to_have_value("Discuss BETA")
+    expect(report).to_contain_text("Failed")
+    expect(report).not_to_contain_text("Save turn")
     model_server.fail_answers = False
     field.fill("More about BETA")
     field.press("Enter")
     expect(other.get_by_text("Topics: BETA", exact=True)).to_be_visible()
     expect(other.get_by_text("Discuss BETA")).to_have_count(0)
+    expect(report).not_to_contain_text("Failed")
+    expect(report).to_contain_text("Save turn")
     page.route("**/api/v1/conversations/*", lambda route: route.abort())
     delete_current(page)
     expect(page.get_by_role("alert")).to_contain_text("Could not clear")
@@ -2347,13 +2355,19 @@ def test_v2_restore_failure_requires_retry_and_missing_locks_keep_the_draft(
 
 @pytest.mark.browser
 @pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("panel", [False, True])
 def test_v2_lost_response_can_be_retried_without_duplicate_inference(
-    browser_page, model_server
+    browser_page, model_server, panel
 ):
+    main.config.candidate.profile.architecture_panel = panel
     page = browser_page
     page.goto(page.url + "v2")
+    if panel:
+        page.get_by_text("How it works", exact=True).click()
 
     def lose_response(route):
+        header = route.request.headers.get("x-chatcv-progress")
+        assert header == ("stages" if panel else None)
         assert route.fetch().ok
         route.abort()
 
@@ -2367,6 +2381,53 @@ def test_v2_lost_response_can_be_retried_without_duplicate_inference(
     expect(field).to_have_value("")
     assert model_server.answer_requests == 1
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(1)
+    expect(page.get_by_role("region", name="Your request")).to_have_count(0)
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize(
+    "missing", ["all", "request", "retrieval", "answer", "history", "summary"]
+)
+def test_v2_incomplete_progress_falls_back_to_examples(browser_page, missing):
+    main.config.candidate.profile.architecture_panel = True
+    page = browser_page
+    page.goto(page.url + "v2")
+    page.get_by_text("How it works", exact=True).click()
+
+    def omit_progress(route):
+        response = route.fetch()
+        frames = [json.loads(line) for line in response.text().splitlines()]
+        remaining = [
+            frame
+            for frame in frames
+            if frame["event"] != "progress"
+            or (
+                missing != "all"
+                and (frame["stage"], frame["status"]) != (missing, "completed")
+            )
+        ]
+        assert len(remaining) < len(frames)
+        route.fulfill(
+            response=response,
+            body="".join(json.dumps(frame) + "\n" for frame in remaining),
+        )
+
+    page.route("**/api/v1/messages", omit_progress, times=1)
+    field = page.get_by_role("textbox")
+    if missing == "summary":
+        page.get_by_role("button", name="Summary", exact=True).click()
+        page.get_by_role("button", name="Generate summary").click()
+        answer = "Example Candidate develops Python software."
+    else:
+        field.fill("Discuss ALPHA")
+        field.press("Enter")
+        answer = "Topics: ALPHA"
+    expect(page.get_by_text(answer, exact=True)).to_be_visible()
+    expect(field).to_be_editable()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.get_by_role("region", name="Your request")).to_have_count(0)
+    expect(page.get_by_role("combobox", name="Illustrative example")).to_be_visible()
 
 
 @pytest.mark.browser
@@ -2803,8 +2864,11 @@ def test_v2_delete_only_the_confirmed_chat_across_tabs(browser_page):
 def test_v2_background_answer_does_not_replace_selected_chat(
     browser_page, model_server
 ):
+    main.config.candidate.profile.architecture_panel = True
     page = browser_page
     page.goto(page.url + "v2")
+    page.locator("summary").filter(has_text="How it works").click()
+    report = page.get_by_role("region", name="Your request")
     field = page.get_by_role("textbox")
     field.fill("Discuss ALPHA")
     field.press("Enter")
@@ -2818,8 +2882,10 @@ def test_v2_background_answer_does_not_replace_selected_chat(
         page.get_by_role("button", name="New chat", exact=True).click()
         expect(field).to_be_editable()
         field.fill("Separate draft")
+        expect(report).to_have_count(0)
         model_server.release.set()
         assert stream_events(page)[-1]["event"] == "complete"
+        expect(report).to_have_count(0)
         expect(page.get_by_text("Topics: ALPHA, BETA", exact=True)).to_have_count(0)
         expect(field).to_have_value("Separate draft")
         open_history(page).get_by_role(
@@ -2827,6 +2893,7 @@ def test_v2_background_answer_does_not_replace_selected_chat(
         ).click()
         expect(page.get_by_text("Topics: ALPHA, BETA", exact=True)).to_be_visible()
         expect(field).to_have_value("")
+        expect(report).to_have_count(0)
     finally:
         model_server.release.set()
 
@@ -3129,9 +3196,12 @@ def test_v2_lost_sharing_response_blocks_generation_until_reconciled(
 @pytest.mark.browser
 @pytest.mark.usefixtures("preview_app")
 def test_v2_stop_keeps_draft_and_discards_late_answer(browser_page, model_server):
+    main.config.candidate.profile.architecture_panel = True
     page = browser_page
     page.goto(page.url + "v2")
     field = page.get_by_role("textbox")
+    page.locator("summary").filter(has_text="How it works").click()
+    report = page.get_by_role("region", name="Your request")
     model_server.pause_next_answer = True
     try:
         field.fill("Discuss ALPHA")
@@ -3139,14 +3209,20 @@ def test_v2_stop_keeps_draft_and_discards_late_answer(browser_page, model_server
             field.press("Enter")
         assert model_server.started.wait(timeout=5)
         expect(page.get_by_role("status")).to_contain_text("Generating", timeout=2000)
+        expect(report).to_contain_text("Answer generation")
+        expect(report).not_to_contain_text("Save turn")
         page.get_by_role("button", name="Stop answer").click()
         expect(field).to_have_value("Discuss ALPHA")
         expect(page.get_by_role("button", name="Stop answer")).to_have_count(0)
+        expect(report).to_contain_text("Cancelled", timeout=1500)
+        expect(report).not_to_contain_text("In progress")
     finally:
         model_server.release.set()
     field.fill("Discuss BETA")
     field.press("Enter")
     expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
+    expect(report).not_to_contain_text("Cancelled")
+    expect(report).to_contain_text("Save turn")
     page.reload()
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_have_count(0)
     expect(page.get_by_text("Topics: BETA", exact=True)).to_be_visible()
@@ -3181,3 +3257,66 @@ def test_v2_stop_after_commit_reconciles_history(browser_page, model_server):
     expect(page.get_by_text("Topics: ALPHA", exact=True)).to_be_visible(timeout=2500)
     expect(field).to_have_value("")
     assert model_server.answer_requests == 1
+
+
+@pytest.mark.browser
+@pytest.mark.usefixtures("preview_app")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_v2_architecture_is_local_and_tracks_only_the_current_turn(
+    browser_page, model_server, width
+):
+    main.config.candidate.profile.architecture_panel = True
+    main.config.monitoring_destination = "off"
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 800})
+    page.emulate_media(reduced_motion="reduce")
+    writes = []
+
+    def record_write(req):
+        if req.method == "POST":
+            writes.append(req.method)
+
+    page.on("request", record_write)
+    page.goto(page.url + "v2")
+    field = page.get_by_role("textbox")
+    field.fill("Discuss ALPHA")
+    toggle = page.locator("summary").filter(has_text="How it works")
+    toggle.focus()
+    toggle.press("Enter")
+    flows = page.get_by_role("combobox", name="Illustrative example")
+    expect(flows).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(flows).to_be_focused()
+    flows.select_option("skills")
+    expect(page.get_by_text("Display the skill card", exact=False)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    toggle.press("Space")
+    expect(flows).to_be_hidden()
+    expect(field).to_have_value("Discuss ALPHA")
+    assert not writes
+    toggle.press("Enter")
+    field.press("Enter")
+    report = page.get_by_role("region", name="Your request")
+    expect(report).to_contain_text("Chroma search")
+    expect(report).to_contain_text("Save turn")
+    expect(report).not_to_contain_text("ALPHA")
+    assert model_server.answer_requests == 1
+    page.get_by_role("button", name="Summary", exact=True).click()
+    field.fill("Keep my draft")
+    page.get_by_role("button", name="Generate summary").click()
+    expect(report).to_contain_text("Skipped")
+    expect(report).to_contain_text("Full document summary")
+    expect(report).not_to_contain_text("Answer generation")
+    expect(field).to_have_value("Keep my draft")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="New chat").click()
+    expect(field).to_have_value("")
+    expect(report).to_have_count(0)
+    page.get_by_role("button", name="Chat history").click()
+    page.get_by_role("dialog").get_by_role(
+        "button", name="Discuss ALPHA", exact=True
+    ).click()
+    expect(field).to_have_value("Keep my draft")
+    expect(report).to_have_count(0)
+    delete_current(page)
+    expect(report).to_have_count(0)

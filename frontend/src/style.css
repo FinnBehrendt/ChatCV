@@ -297,3 +297,53 @@ details a {
   color: var(--tone);
   min-height: 44px;
 }
+
+.architecture {
+  border-top: 1px solid var(--rule);
+  color: var(--ink);
+}
+.architecture summary {
+  cursor: pointer;
+  padding-block: 0.9rem;
+  font-weight: 600;
+  color: var(--tone);
+}
+.architecture select {
+  max-width: 100%;
+  min-height: 44px;
+  padding-inline: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 0.75rem;
+}
+.path {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 1rem;
+  counter-reset: step;
+}
+.path li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.path li::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  width: 1.75rem;
+  line-height: 1.75rem;
+  text-align: center;
+  border-radius: 50%;
+  color: var(--tone);
+  background: var(--tint);
+}
+.path li + li::after {
+  content: "";
+  position: absolute;
+  left: 0.875rem;
+  bottom: calc(100% - 0.125rem);
+  height: 1rem;
+  border-left: 1px solid var(--rule);
+}

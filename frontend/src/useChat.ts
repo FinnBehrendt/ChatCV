@@ -1,3 +1,4 @@
+import type { Change } from "./stream";
 import { consumeTurn, RequestError } from "./stream";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "./api";
@@ -13,14 +14,22 @@ async function request<T>(
   path: string,
   method = "GET",
   body?: unknown,
-  stream?: { signal: AbortSignal; progress: (id: string) => void },
+  stream?: {
+    signal: AbortSignal;
+    progress: (id: string) => void;
+    report?: (change: Change) => void;
+  },
 ): Promise<T> {
   const response = await fetch(path, {
     method,
     cache: "no-store",
     signal: stream?.signal,
     ...(body !== undefined && {
-      headers: { "Content-Type": "application/json", ...(stream && { Accept: "application/x-ndjson" }) },
+      headers: {
+        "Content-Type": "application/json",
+        ...(stream && { Accept: "application/x-ndjson" }),
+        ...(stream?.report && { "X-ChatCV-Progress": "stages" }),
+      },
       body: JSON.stringify(body),
     }),
   });
@@ -37,7 +46,7 @@ async function request<T>(
     );
   }
   if (stream && response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
-    await consumeTurn(response, stream.progress);
+    await consumeTurn(response, stream.progress, stream.report);
     return undefined as T;
   }
   if (response.status !== 204) return response.json();
@@ -46,12 +55,16 @@ async function request<T>(
 
 const selection = "chatcv-active";
 
+export type Stages = Partial<Record<Change["stage"], Change["status"]>>;
+
 type Work = {
+  stages?: Stages;
   draft: string;
   project?: string;
   sending: boolean;
   controller?: AbortController;
   streamId?: string;
+  pendingStream?: Promise<void>;
   sharing?: "pending" | "checking";
   notice: string;
   // Never send an orphaned draft into the oldest surviving conversation.
@@ -63,7 +76,7 @@ function empty(): Work {
   return { draft: "", sending: false, notice: "" };
 }
 
-export function useChat(enabled: boolean) {
+export function useChat(enabled: boolean, panel: boolean) {
   const [chat, setChat] = useState<Schema["Transcript"]>();
   const [history, setHistory] = useState<Schema["History"]>();
   const [work, setWork] = useState(empty);
@@ -91,6 +104,8 @@ export function useChat(enabled: boolean) {
       sessionStorage.setItem(selection, id);
       saved.current.set(id, next);
     } else sessionStorage.removeItem(selection);
+    // A background turn can still finish, but switching away retires its display.
+    if (live.current !== next) live.current.stages = undefined;
     live.current = next;
     setWork({ ...next });
   }, []);
@@ -288,15 +303,27 @@ export function useChat(enabled: boolean) {
     const target = live.current;
     const { controller, streamId, attempt } = target;
     if (!controller || !streamId || !attempt) return;
+    const deadline = AbortSignal.timeout(2000);
     try {
       const response = await fetch(chats + "/" + attempt.conversation_id + "/streams/" + streamId, {
         method: "DELETE",
-        signal: AbortSignal.timeout(2000),
+        signal: deadline,
       });
       if (!response.ok) throw new Error("Stop failed");
+      // DELETE may overtake the final frames. Only the stream knows whether
+      // the turn committed or was cancelled. Keep the existing stop deadline.
+      if (target.stages?.request === "active" && !deadline.aborted) {
+        await Promise.race([
+          target.pendingStream?.catch(() => undefined),
+          new Promise(resolve => deadline.addEventListener("abort", resolve, { once: true })),
+        ]);
+      }
     } catch {
       update(target, { notice: "Could not confirm cancellation. Check chat history." });
     } finally {
+      if (target.controller === controller && target.stages?.request === "active") {
+        update(target, { stages: undefined });
+      }
       controller.abort();
       if (target === live.current && target.attempt === attempt) await restore();
     }
@@ -319,7 +346,7 @@ export function useChat(enabled: boolean) {
     const version = revision.current;
     const target = live.current;
     const controller = new AbortController();
-    update(target, { sending: true, controller });
+    update(target, { sending: true, controller, stages: panel ? {} : undefined });
     setNotice("");
     try {
       const id =
@@ -363,14 +390,26 @@ export function useChat(enabled: boolean) {
       }
       target.attempt = question;
       try {
-        await request<void>("/api/v1/messages", "POST", question, {
+        target.pendingStream = request<void>("/api/v1/messages", "POST", question, {
           signal: controller.signal,
           progress: (streamId) => update(target, { streamId }),
+          report: panel ? ({ stage, status }) => {
+            if (target.controller === controller && target.stages && !controller.signal.aborted) {
+              const stages = { ...target.stages, [stage]: status };
+              const ended = stage === "request" && status !== "active";
+              // Never infer the outcome of an unfinished step from the request.
+              update(target, {
+                stages: ended && Object.values(stages).includes("active") ? undefined : stages,
+              });
+            }
+          } : undefined,
         });
+        await target.pendingStream;
       } catch (error) {
         // The server may have committed the previous attempt before the connection failed.
-        if (!(error instanceof Error && error.message === "duplicate"))
-          throw error;
+        if (!(error instanceof RequestError && error.message === "duplicate")) throw error;
+        // The rejected retry cannot describe the original turn's progress.
+        update(target, { stages: undefined });
       }
       if (version !== revision.current || saved.current.get(id) !== target) return;
       target.attempt = undefined;
@@ -428,7 +467,13 @@ export function useChat(enabled: boolean) {
               "Could not answer. Review your question and try again."),
       );
     } finally {
-      if (version === revision.current) update(target, { sending: false, streamId: undefined, controller: undefined });
+      if (version === revision.current && target.controller === controller) {
+        // An interrupted stream cannot attest to the final outcome.
+        update(target, {
+          sending: false, streamId: undefined, controller: undefined, pendingStream: undefined,
+          stages: target.stages?.request === "active" ? undefined : target.stages,
+        });
+      }
     }
   }
 
@@ -494,6 +539,7 @@ export function useChat(enabled: boolean) {
     setProject: (project?: string) => update(live.current, { project }),
     send,
     sending,
+    stages: work.stages,
     generating: Boolean(work.streamId),
     stop,
     clear,
