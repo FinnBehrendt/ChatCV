@@ -1,5 +1,6 @@
 """Synthetic conflicts between visitors' tabs and the local report."""
 
+import json
 import sqlite3
 from unittest.mock import Mock
 
@@ -65,7 +66,10 @@ def complete(chat):
 @pytest.mark.parametrize(
     "expected", [{}, {"expected_full": False}, {"expected_full": True}]
 )
-def test_changed_review_blocks_generation(visitor, monkeypatch, body, expected):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_changed_review_blocks_generation(
+    visitor, monkeypatch, body, expected, streaming
+):
     client, identifier = visitor
     path = f"/api/v1/conversations/{identifier}"
     provider = Mock()
@@ -76,6 +80,7 @@ def test_changed_review_blocks_generation(visitor, monkeypatch, body, expected):
         assert client.put(path + "/review", json={"enabled": False}).status_code == 204
     response = client.post(
         "/api/v1/messages",
+        headers={"Accept": "application/x-ndjson"} if streaming else {},
         json={
             "conversation_id": identifier,
             "client_message_id": "one",
@@ -83,8 +88,13 @@ def test_changed_review_blocks_generation(visitor, monkeypatch, body, expected):
             **expected,
         },
     )
-    assert response.status_code == 409
-    assert response.headers["X-Conversation-Status"] == "review_changed"
+    if streaming:
+        frames = [json.loads(line) for line in response.iter_lines()]
+        assert [frame["event"] for frame in frames] == ["start", "progress", "error"]
+        assert frames[-1]["code"] == "review_changed"
+    else:
+        assert response.status_code == 409
+        assert response.headers["X-Conversation-Status"] == "review_changed"
     provider.assert_not_called()
     assert client.get(path).json()["turns"] == []
 

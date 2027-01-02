@@ -1,10 +1,16 @@
+import json
 import time
+from collections.abc import AsyncGenerator, AsyncIterator
+from functools import partial
 from typing import Annotated, Any
 from uuid import uuid4
 
+import anyio
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from app.auth.auth import (
     authenticate_with_code,
@@ -27,7 +33,7 @@ from app.modules.conversations import (
     digest,
     get_conversation_store,
 )
-from app.modules.guardrails import QueryRejected
+from app.modules.guardrails import QueryRejected, QueryValidator
 from app.modules.job_matching import (
     analyze_job_match,
     process_job_description,
@@ -35,7 +41,7 @@ from app.modules.job_matching import (
 from app.modules.messages import Question, ReviewStatus, Summary, Turn
 from app.modules.rag_pipeline import get_chat_completion
 from app.modules.summary_pipeline import get_auto_summary
-from app.monitoring.chat import ChatObservation
+from app.monitoring.chat import ChatObservation, http_outcome
 from app.utils.analytics import AdvancedAnalytics, log_login_event
 from app.utils.logging_config import api_logger
 
@@ -305,6 +311,14 @@ async def chat(
     )
 
 
+async def _inference(request: Request, function: Any, *args: Any, **kwargs: Any) -> Any:
+    if getattr(request.state, "streaming", False):
+        return await anyio.to_thread.run_sync(
+            partial(function, *args, **kwargs), abandon_on_cancel=True
+        )
+    return await run_in_threadpool(function, *args, **kwargs)
+
+
 async def _generate(
     request: Request,
     user_code: str,
@@ -337,10 +351,22 @@ async def _generate(
             question.client_message_id if question else None,
             expected_full=question.expected_full if question else None,
         )
+        if getattr(request.state, "streaming", False) and request_id:
+
+            def cancel() -> None:
+                generation.finish()
+                if observation is not None:
+                    observation.outcome = "aborted"
+                request.state.cancel_stream()
+
+            conversation.store.streams[conversation.id, request_id] = cancel
         if isinstance(question, Summary):
-            with generation.running() as revision:
-                summary_data = await run_in_threadpool(
-                    get_auto_summary, question.style, user_metadata=user_metadata
+            with generation.running():
+                summary_data = await _inference(
+                    request,
+                    get_auto_summary,
+                    question.style,
+                    user_metadata=user_metadata,
                 )
                 content = summary_data.get("summary_md")
                 if (
@@ -349,6 +375,10 @@ async def _generate(
                     or not content.strip()
                 ):
                     raise HTTPException(502, "Summary unavailable")
+                validator = QueryValidator(config, api_logger)
+                content = await _inference(
+                    request, validator.validate_response_output, content
+                )
                 turn = Turn(
                     type="summary",
                     request_id=request_id or str(uuid4()),
@@ -357,12 +387,13 @@ async def _generate(
                     text=content,
                     sources=[],
                 )
-                conversation.append_turn(query, turn, revision=revision)
+                generation.commit(conversation, query, turn)
                 if observation is not None:
                     observation.outcome = "completed"
                     observation.summary = True
                 return {"completed": True, "turn": turn}
-        result = await run_in_threadpool(
+        result = await _inference(
+            request,
             get_chat_completion,
             query,
             user_metadata=user_metadata,
@@ -402,7 +433,12 @@ async def _generate(
         ) from error
     finally:
         if generation is not None:
-            generation.cancel_if_not_started()
+            if getattr(request.state, "streaming", False):
+                if request_id:
+                    conversation.store.streams.pop((conversation.id, request_id), None)
+                generation.finish()
+            else:
+                generation.cancel_if_not_started()
 
     response_time = time.time() - start_time
 
@@ -683,7 +719,67 @@ def delete_chat(
         raise _expired_conversation_error(forget_visitor=True) from error
 
 
-@router.post("/api/v1/messages")
+@router.delete(
+    "/api/v1/conversations/{identifier}/streams/{request_id}", status_code=204
+)
+async def stop_stream(
+    identifier: str, request_id: str, conversations: Store, visitor: Visitor
+) -> None:
+    try:
+        conversation = conversations.resolve(visitor, identifier)
+    except (KeyError, ConversationExpired) as error:
+        raise HTTPException(404, "Conversation not found") from error
+    cancel = conversations.streams.get((conversation.id, request_id))
+    if cancel is not None:
+        cancel()
+
+
+class MessageStream(StreamingResponse):
+    """Observe disconnects even on ASGI 2.4 while no body is being written."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with anyio.create_task_group() as group:
+
+            async def watch() -> None:
+                await self.listen_for_disconnect(receive)
+                group.cancel_scope.cancel()
+
+            group.start_soon(watch)
+            try:
+                await self.stream_response(send)
+            finally:
+                # Close suspended yields on a failed or cancelled write.
+                if isinstance(self.body_iterator, AsyncGenerator):
+                    await self.body_iterator.aclose()
+                group.cancel_scope.cancel()
+
+
+STREAM = "application/x-ndjson"
+
+
+def stream_requested(request: Request) -> bool:
+    # Wildcards retain the JSON default. Prefer JSON on an explicit tie.
+    weights = {}
+    for item in request.headers.getlist("accept"):
+        for option in item.lower().split(","):
+            media, *params = option.split(";")
+            quality = next(
+                (p.strip()[2:] for p in params if p.strip().startswith("q=")), "1"
+            )
+            try:
+                weight = float(quality)
+            except ValueError:
+                continue
+            if 0 < weight <= 1:
+                weights[media.strip()] = weight
+    return weights.get(STREAM, 0) > weights.get("application/json", 0)
+
+
+@router.post(
+    "/api/v1/messages",
+    response_model=Turn,
+    responses={200: {"content": {STREAM: {"schema": {"type": "string"}}}}},
+)
 async def post_message(
     request: Request,
     response: Response,
@@ -691,7 +787,7 @@ async def post_message(
     conversations: Store,
     visitor: Visitor,
     user_code: str = Depends(_identify_chat_user),
-) -> Turn:
+) -> Turn | StreamingResponse:
     try:
         conversation = conversations.resolve(visitor, question.conversation_id)
     except KeyError as error:
@@ -716,19 +812,86 @@ async def post_message(
         query = f"Project: {name}\n{query}"
     request_id = getattr(request.state, "request_id", None) or str(uuid4())
     response.headers["X-Request-ID"] = request_id
-    try:
-        result = await _generate(
-            request, user_code, conversation, query, question, request_id
-        )
-    except HTTPException:
-        raise
-    except QueryRejected as error:
-        raise HTTPException(422, str(error)) from error
-    except Exception as error:
-        api_logger.exception("Generation unavailable for request %s", request_id)
-        raise HTTPException(502, "Assistant temporarily unavailable") from error
-    if not result.get("completed"):
-        raise HTTPException(
-            502, "Could not answer. Review your question and try again."
-        )
-    return result["turn"]
+    response.headers["Vary"] = "Accept"
+
+    async def answer() -> Turn:
+        try:
+            result = await _generate(
+                request, user_code, conversation, query, question, request_id
+            )
+        except HTTPException:
+            raise
+        except QueryRejected as error:
+            raise HTTPException(422, str(error)) from error
+        except Exception as error:
+            api_logger.exception("Generation unavailable for request %s", request_id)
+            raise HTTPException(502, "Assistant temporarily unavailable") from error
+        if not result.get("completed"):
+            raise HTTPException(
+                502, "Could not answer. Review your question and try again."
+            )
+        return result["turn"]
+
+    if not stream_requested(request):
+        return await answer()
+
+    request.state.streaming = True
+
+    async def events() -> AsyncIterator[str]:
+        # A DELETE can arrive while a slow client is receiving progress.
+        # The worker replaces this callback on admission without yielding.
+        stopped = False
+        key = (conversation.id, request_id)
+
+        def stop_before_admission() -> None:
+            nonlocal stopped
+            stopped = True
+            observation = getattr(request.state, "chat_observation", None)
+            if observation is not None:
+                observation.outcome = "aborted"
+
+        conversations.streams[key] = stop_before_admission
+        try:
+            yield json.dumps({"event": "start", "request_id": request_id}) + "\n"
+            yield '{"event":"progress"}\n'
+        finally:
+            conversations.streams.pop(key, None)
+        try:
+            with anyio.CancelScope() as scope:
+                request.state.cancel_stream = scope.cancel
+                if not stopped:
+                    turn = await answer()
+            if stopped or scope.cancel_called:
+                yield '{"event":"error","status":409,"code":"aborted"}\n'
+                return
+        except HTTPException as error:
+            status = (error.headers or {}).get("X-Conversation-Status")
+            observation = getattr(request.state, "chat_observation", None)
+            if observation is not None and observation.outcome is None:
+                observation.outcome = http_outcome(
+                    error.status_code, status.encode() if status else None
+                )
+            yield json.dumps(
+                {
+                    "event": "error",
+                    "status": error.status_code,
+                    "code": status,
+                    "detail": error.detail if error.status_code == 422 else None,
+                }
+            ) + "\n"
+            return
+        yield json.dumps(
+            {"event": "content", "turn": turn.model_dump(mode="json")}
+        ) + "\n"
+        yield '{"event":"complete"}\n'
+
+    return MessageStream(
+        events(),
+        media_type=STREAM,
+        headers={
+            "Vary": "Accept",
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "X-Request-ID": request_id,
+        },
+    )

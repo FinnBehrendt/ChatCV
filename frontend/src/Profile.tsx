@@ -56,7 +56,7 @@ export function Profile({ profile }: { profile: Data }) {
     setDraft,
     project,
     setProject,
-    sending,
+    sending, generating, stop,
     send,
     share, sharing, history, start, switchChat, clear,
     notice,
@@ -225,7 +225,12 @@ export function Profile({ profile }: { profile: Data }) {
                 </form>
               </>
             )}
-            {sending && <p role="status">Looking through the documents…</p>}
+            {sending && (
+              <div className="flex items-center justify-center gap-3">
+                <p role="status">{generating ? "Generating answer…" : "Starting…"}</p>
+                {generating && <button type="button" className="underline" onClick={stop}>Stop answer</button>}
+              </div>
+            )}
             {notice && <p role="alert">{notice}</p>}
             {blocked && <button onClick={retry}>Retry</button>}
           </>

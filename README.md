@@ -261,6 +261,44 @@ and 503 indicates capacity pressure.
 Retry manually after reviewing the draft. Only completed turns consume a
 client message ID.
 
+### V2 message streams
+
+V2 requests `Accept: application/x-ndjson` on the same POST. Omit the
+header, send a wildcard or give JSON equal or higher explicit weight to
+receive the usual JSON response. A zero stream weight disables streaming.
+The body, visitor checks, sharing snapshot and retry ID are identical.
+
+Read UTF-8 lines incrementally. A network chunk can split a character or
+contain several lines. Each line is a JSON object with an `event` field.
+
+| Event | Meaning |
+| --- | --- |
+| `start` | `request_id` matches the response header. |
+| `progress` | The server is preparing the answer. No model text or percentage is available. |
+| `content` | `turn` is the complete public JSON turn, including sources, after validation and storage. |
+| `complete` | Success. V2 reloads the transcript and review state. |
+| `error` | Terminal failure with `status`, optional conversation `code` and a visitor-facing `detail` for rejected input. |
+
+Before the stream opens, HTTP errors keep their usual status. After the
+200 headers, check the terminal event. Treat a missing terminal event as
+uncertain and reuse the same client message ID on retry. Only a complete
+turn consumes the ID. The current question and summary pipelines require
+the whole result. Both send one progress notification and no token fragments.
+The server awaits each write and holds at most one answer per stream.
+A buffering proxy can delay feedback or disconnect detection.
+
+**Stop answer** sends `DELETE /api/v1/conversations/{identifier}/streams/{request_id}`
+for the current visitor's request and cancels the browser fetch. A disconnect
+also releases admission. Cancellation or reset before the atomic commit
+discards the pending result. The provider may keep computing until it returns
+or times out. A completed turn survives a late stop or a lost final frame.
+Check history after reconnecting. First-turn scoring requires a successful
+response and uses the existing sampling and sharing rules.
+
+The stop registry is local to the existing single worker. Forward DELETE and
+disable proxy buffering for streams. No data migration or new settings are
+required. Clients can revert to JSON by dropping the stream preference.
+
 ## Evaluation
 
 ChatCV includes a local MLflow workflow for benchmarking RAG configurations on

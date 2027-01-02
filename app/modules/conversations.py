@@ -67,9 +67,20 @@ class Generation:
         try:
             yield self._revision
         finally:
-            with self._lock:
+            self.finish()
+
+    def finish(self) -> None:
+        """A disconnected stream can revoke a worker's right to commit."""
+        with self._lock:
+            if not self._finished:
                 self._finished = True
                 self._release()
+
+    def commit(self, conversation: "Conversation", query: str, turn: Turn) -> None:
+        with self._lock:
+            if self._finished:
+                raise ConversationReset
+            conversation.append_turn(query, turn, revision=self._revision)
 
     def cancel_if_not_started(self) -> None:
         """Cancelled scheduling must not release a still-running inference."""
@@ -317,6 +328,7 @@ class ConversationStore:
         self.now = lambda: time() if database else monotonic()
         self.lock = threading.RLock()
         self.busy: set[str] = set()
+        self.streams: dict[tuple[str, str], Callable[[], None]] = {}
         self.reset: set[str] = set()
         if database:
             path = Path(database).resolve()
