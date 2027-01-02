@@ -44,7 +44,7 @@ def test_public_profile_only_exposes_approved_fields(monkeypatch: pytest.MonkeyP
     response = TestClient(main.app).get("/api/v1/profile")
     assert response.status_code == 200
     assert response.json() == {
-        "architecture_panel": True,
+        "architecture_panel": False,
         "name": "John Doe",
         "role": "Data engineer",
         "bio": "I build **data pipelines** that help transit teams track delays and plan more reliable routes.",

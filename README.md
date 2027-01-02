@@ -143,7 +143,7 @@ the chat requires an invite.
   paragraphs, emphasis, inline code, bullet lists and HTTPS links.
   Raw HTML and embedded images are disabled. Keep all copy public.
 - Set `candidate.profile.architecture_panel: true` to show the collapsed
-  “How it works” section in V2 (enabled in the base example, off in studio).
+  “How it works” section in V2. It is off by default in both example profiles.
   Its examples work without chat or MLflow. Opening it makes no API calls.
 - Enable `skills` to show the curated profile topics as a local skill card.
 - Enable `summary` alongside `chat` to offer a confirmed professional summary.
