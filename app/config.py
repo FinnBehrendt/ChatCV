@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -213,10 +214,7 @@ class AppConfig(BaseSettings):
     logging: LoggingConfig = LoggingConfig()
     data: DataPaths = DataPaths()
     candidate: CandidateConfig = CandidateConfig()
-    invite_codes: dict[str, Any] = {}
-
-    # Environment variables for invite codes
-    invite_codes_env: str | None = Field(default=None, alias="INVITE_CODES")
+    invite_codes: dict[str, Any] = Field(default_factory=dict, repr=False)
 
     # Chat fallback response for guardrails
     chat_fallback_response: str = (
@@ -228,27 +226,32 @@ class AppConfig(BaseSettings):
         env_file_encoding = "utf-8"
         extra = "allow"
 
+    def __init__(self, **kwargs: Any) -> None:
+        if "INVITE_CODES" in kwargs:
+            kwargs["invite_codes"] = _access_codes(kwargs.pop("INVITE_CODES"))
+        super().__init__(**kwargs)
+
     @property
     def monitoring_enabled(self) -> bool:
         return self.monitoring_destination != "off"
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._load_invite_codes_from_env()
 
-    def _load_invite_codes_from_env(self):
-        """Load invite codes from environment variables."""
-        import json
-
-        # If INVITE_CODES environment variable is set, use it
-        if self.invite_codes_env:
-            try:
-                env_codes = json.loads(self.invite_codes_env)
-                self.invite_codes.update(env_codes)
-            except json.JSONDecodeError as e:
-                print(
-                    f"Warning: Invalid JSON in INVITE_CODES environment variable: {e}"
-                )
+def _access_codes(raw: str) -> dict[str, Any]:
+    """Reject malformed access rules without echoing credentials."""
+    try:
+        codes = json.loads(raw)
+    except ValueError:
+        raise ValueError("INVITE_CODES must be a JSON object") from None
+    if not isinstance(codes, dict) or any(
+        not key.strip()
+        or not isinstance(info, dict)
+        or not isinstance(info.get("active"), bool)
+        for key, info in codes.items()
+    ):
+        raise ValueError(
+            "INVITE_CODES requires nonempty codes with a boolean active field"
+        )
+    return codes
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -284,7 +287,18 @@ def load_config() -> AppConfig:
     Returns:
         AppConfig: The loaded and merged application configuration.
     """
-    env = os.getenv("ENVIRONMENT", "development")
+    dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {
+        "1",
+        "true",
+        "t",
+        "yes",
+        "y",
+    }
+    environment = {
+        **({} if dotenv_disabled else dotenv_values(".env")),
+        **os.environ,
+    }
+    env = environment.get("ENVIRONMENT") or "development"
     base = Path("config/base.yml")
     override = Path(f"config/{env}.yml")
 
@@ -307,20 +321,17 @@ def load_config() -> AppConfig:
             )
         merged_data = deep_merge(merged_data, override_data)
 
-    # Flat model variables documented in .env.example must override nested YAML.
-    # Reading .env does not export credentials into the process environment.
-    dotenv_disabled = os.getenv("PYTHON_DOTENV_DISABLED", "").casefold() in {
-        "1",
-        "true",
-        "t",
-        "yes",
-        "y",
-    }
-    model_environment = {
-        **({} if dotenv_disabled else dotenv_values(".env")),
-        **os.environ,
-    }
-    model_fields = {
+    # Explicit public access is {}, never a missing production secret.
+    codes = environment.get("INVITE_CODES")
+    if codes is not None:
+        merged_data["INVITE_CODES"] = codes
+    elif env == "production" and not merged_data.get("invite_codes"):
+        raise ValueError("Set INVITE_CODES in production ({} for public access)")
+
+    overrides = {
+        "RATE_LIMIT_REQUESTS_PER_MINUTE": ("rate_limit", "requests_per_minute"),
+        "RATE_LIMIT_BURST": ("rate_limit", "burst_limit"),
+        "RATE_LIMIT_ENABLED": ("rate_limit", "enabled"),
         "LLM_PROVIDER": ("llm", "provider"),
         "LLM_MODEL": ("llm", "model"),
         "LLM_TEMPERATURE": ("llm", "temperature"),
@@ -333,8 +344,8 @@ def load_config() -> AppConfig:
         "EMBEDDING_BASE_URL": ("embedding", "base_url"),
         "EMBEDDING_TIMEOUT": ("embedding", "timeout"),
     }
-    for variable, (section, field) in model_fields.items():
-        value = model_environment.get(variable)
+    for variable, (section, field) in overrides.items():
+        value = environment.get(variable)
         if value is not None and value.strip():
             merged_data.setdefault(section, {})[field] = value.strip()
 
